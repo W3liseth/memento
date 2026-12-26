@@ -415,6 +415,7 @@ impl Supervisor {
                 kind,
                 title: title.to_owned(),
                 detail,
+                over_memento: false,
             });
         }
     }

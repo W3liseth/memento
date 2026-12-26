@@ -2,6 +2,10 @@
 
 Une section par version, la plus récente en premier. La CI publie la section qui porte le numéro de `Cargo.toml`, et l'application l'affiche.
 
+## 0.1.1
+
+- **Sorties audio** : changer de sortie avec le raccourci affiche toujours le nouveau périphérique et les canaux qui passent dessus, même quand Memento est au premier plan.
+
 ## 0.1.0
 
 Première version publiée.

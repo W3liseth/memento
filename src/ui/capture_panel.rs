@@ -267,8 +267,9 @@ impl App {
             switch(ui, &mut capture.overlay, "Annonce par-dessus le jeu");
             hint(
                 ui,
-                "L'annonce n'apparaît jamais dans les vidéos. Un jeu en plein écran exclusif la \
-                 masque : préférer le plein écran fenêtré.",
+                "Signale les clips et les changements de sortie audio, sans jamais apparaître dans \
+                 les vidéos. Un jeu en plein écran exclusif la masque : préférer le plein écran \
+                 fenêtré.",
             );
         });
         if change {

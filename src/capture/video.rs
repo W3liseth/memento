@@ -620,6 +620,7 @@ mod tests {
             kind: Kind::Done,
             title: "Clip enregistré".into(),
             detail: "Hunt Showdown 1896 · 5:00".into(),
+            over_memento: false,
         };
         let mut look = || corner(&device, &mut grabber, 480, 120);
         let bare = look();

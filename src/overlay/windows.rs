@@ -14,9 +14,12 @@ use windows::core::{HSTRING, PCWSTR, w};
 use super::{COLORS, Kind, Notice};
 
 const HEIGHT: f32 = 66.0;
+const LINE: f32 = 19.0;
+/// Au-delà, la dernière ligne du détail est coupée.
+const MAX_LINES: usize = 4;
 const MARGIN: f32 = 24.0;
 const TEXT_LEFT: f32 = 66.0;
-const MAX_TEXT: f32 = 300.0;
+const MAX_TEXT: f32 = 340.0;
 const ENTER: f32 = 0.22;
 const LEAVE: f32 = 0.35;
 
@@ -27,7 +30,8 @@ const DANGER: [u8; 3] = [0xFF, 0x7A, 0x6B];
 /// Numéro de l'annonce la plus récente : les précédentes se retirent aussitôt.
 static LATEST: AtomicU64 = AtomicU64::new(0);
 
-/// Montre l'annonce sur l'écran de la fenêtre active, sauf si c'est Memento.
+/// Montre l'annonce sur l'écran de la fenêtre active. Si c'est Memento, seules celles qui le
+/// demandent s'affichent.
 pub(crate) fn show(notice: Notice) {
     let number = LATEST.fetch_add(1, Ordering::Relaxed) + 1;
     // SAFETY: lectures sans condition sur la fenêtre active, qui peut être nulle.
@@ -35,7 +39,7 @@ pub(crate) fn show(notice: Notice) {
         let window = GetForegroundWindow();
         let mut pid = 0;
         GetWindowThreadProcessId(window, Some(&mut pid));
-        if pid == std::process::id() {
+        if pid == std::process::id() && !notice.over_memento {
             return;
         }
         MonitorFromWindow(window, MONITOR_DEFAULTTOPRIMARY).0 as isize
@@ -332,28 +336,25 @@ impl Picture {
     fn draw(notice: &Notice, scale: f32) -> Result<Self> {
         let colors = *COLORS.lock();
         let title_top = if notice.detail.is_empty() { 22.0 } else { 13.0 };
-        let lines = [
-            (
-                Font::new(w!("Bahnschrift"), 19.0 * scale, FW_SEMIBOLD),
-                &notice.title,
-                title_top,
-                TEXT,
-            ),
-            (
-                Font::new(w!("Segoe UI"), 14.0 * scale, FW_NORMAL),
-                &notice.detail,
-                36.0,
-                colors.muted,
-            ),
-        ];
+        let title_font = Font::new(w!("Bahnschrift"), 19.0 * scale, FW_SEMIBOLD);
+        let detail_font = Font::new(w!("Segoe UI"), 14.0 * scale, FW_NORMAL);
         let probe = Canvas::new(1, 1)?;
+        let details = wrap(&notice.detail, |text| {
+            measure(&probe, &detail_font, text) <= (MAX_TEXT * scale) as i32
+        });
+        let mut lines = vec![(&title_font, &notice.title, title_top, TEXT)];
+        for (index, line) in details.iter().enumerate() {
+            let top = 36.0 + LINE * index as f32;
+            lines.push((&detail_font, line, top, colors.muted));
+        }
         let mut text_width = 0;
         for (font, text, _, _) in &lines {
             text_width = text_width.max(measure(&probe, font, text));
         }
         let text_width = text_width.min((MAX_TEXT * scale) as i32);
         let width = ((TEXT_LEFT + 22.0) * scale) as i32 + text_width;
-        let height = (HEIGHT * scale) as i32;
+        let extra = LINE * details.len().saturating_sub(1) as f32;
+        let height = ((HEIGHT + extra) * scale) as i32;
         let mut canvas = Canvas::new(width, height)?;
 
         // GDI ignore la transparence : le texte est tracé en blanc sur noir, puis sert de masque.
@@ -425,6 +426,22 @@ impl Picture {
     }
 }
 
+/// Répartit un texte en lignes qui passent `fits`.
+fn wrap(text: &str, fits: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        let full = lines.len() == MAX_LINES;
+        match lines.last_mut() {
+            Some(line) if full || fits(&format!("{line} {word}")) => {
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => lines.push(word.to_owned()),
+        }
+    }
+    lines
+}
+
 fn measure(canvas: &Canvas, font: &Font, text: &str) -> i32 {
     if text.is_empty() {
         return 0;
@@ -467,6 +484,7 @@ mod tests {
             kind: Kind::Working,
             title: "Enregistrement du clip…".to_owned(),
             detail: String::new(),
+            over_memento: false,
         };
         let width = Picture::draw(&notice, 1.0).expect("dessin").width;
         assert!(width > TEXT_LEFT as i32 + 100, "{width}");
@@ -475,11 +493,25 @@ mod tests {
     }
 
     #[test]
+    fn a_long_detail_takes_several_lines() {
+        let short = |text: &str| text.chars().count() <= 9;
+        assert!(wrap("", short).is_empty());
+        assert_eq!(wrap("Game et Chat", short), ["Game et", "Chat"]);
+        let long = wrap(&"canal ".repeat(20), short);
+        assert_eq!(long.len(), MAX_LINES);
+        assert!(
+            long[MAX_LINES - 1].len() > 9,
+            "la fin ne doit pas se perdre"
+        );
+    }
+
+    #[test]
     fn a_notice_wears_the_chosen_accent() {
         let notice = Notice {
             kind: Kind::Working,
             title: "Clip".to_owned(),
             detail: String::new(),
+            over_memento: false,
         };
         let mut before = Picture::draw(&notice, 1.0).expect("dessin").canvas;
         let usual = *COLORS.lock();

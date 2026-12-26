@@ -25,7 +25,7 @@ use super::{
     AudioApp, Command, Device, Endpoint, MixPlan, Roster, RosterState, Shared, Snapshot, Voice,
     classify, is_virtual,
 };
-use crate::config::{AppRule, ChannelId};
+use crate::config::{AppRule, Channel, ChannelId};
 use crate::overlay::{self, Kind, Notice};
 use crate::system::{self, ComGuard};
 
@@ -237,19 +237,28 @@ impl Worker {
         let (kind, title, detail) = match next {
             None => (
                 Kind::Failed,
-                "Aucune autre sortie",
+                "Aucune autre sortie".to_owned(),
                 "Brancher ou réafficher un périphérique".to_owned(),
             ),
             Some(device) => match set_default_endpoint(&device.id) {
-                Ok(()) => (Kind::Done, "Sortie audio", device.name),
-                Err(e) => (Kind::Failed, "Sortie inchangée", format!("{e:#}")),
+                Ok(()) => {
+                    let channels = followers(&self.plan.channels, &self.outputs);
+                    (Kind::Done, device.name, format!("Sortie de {channels}"))
+                }
+                Err(e) => (
+                    Kind::Failed,
+                    "Sortie inchangée".to_owned(),
+                    format!("{e:#}"),
+                ),
             },
         };
         if self.plan.overlay {
             overlay::show(Notice {
                 kind,
-                title: title.to_owned(),
+                title: title.clone(),
                 detail: detail.clone(),
+                // Un échec s'affiche déjà dans l'application.
+                over_memento: kind == Kind::Done,
             });
         }
         self.rescan()?;
@@ -905,6 +914,26 @@ impl Drop for Worker {
     }
 }
 
+/// Canaux que déplace un changement de la sortie par défaut : Master, ceux qui lui sont liés et
+/// ceux dont le périphérique est débranché.
+fn followers(channels: &[Channel], outputs: &[Device]) -> String {
+    let follows = |channel: &&Channel| {
+        let plugged = |id: &String| outputs.iter().any(|o| o.id == *id);
+        channel.id == ChannelId::MASTER
+            || channel.id.holds_apps() && !channel.device.as_ref().is_some_and(plugged)
+    };
+    let names: Vec<_> = channels
+        .iter()
+        .filter(follows)
+        .map(|c| c.name.as_str())
+        .collect();
+    match names.split_last() {
+        Some((last, [])) => (*last).to_owned(),
+        Some((last, others)) => format!("{} et {last}", others.join(", ")),
+        None => String::new(),
+    }
+}
+
 /// Sortie qui suit `current` dans la liste, en sautant celles que l'utilisateur a masquées.
 /// `None` s'il n'y a rien d'autre à proposer.
 fn next_output<'a>(
@@ -985,6 +1014,26 @@ mod tests {
         assert_eq!(next(Some("ecran"), hidden).as_deref(), Some("enceintes"));
         assert_eq!(next(Some("débranchée"), hidden).as_deref(), Some("casque"));
         assert_eq!(next(None, &["casque"]).as_deref(), Some("ecran"));
+    }
+
+    #[test]
+    fn a_new_output_names_the_channels_it_moves() {
+        let outputs = [Device {
+            id: "casque".to_owned(),
+            name: "Casque".to_owned(),
+        }];
+        let mut channels = crate::config::Config::default().channels;
+        assert_eq!(
+            followers(&channels, &outputs),
+            "Master, Game, Chat, Media et Aux"
+        );
+        for channel in &mut channels {
+            channel.device = Some("casque".to_owned());
+        }
+        assert_eq!(followers(&channels, &outputs), "Master");
+        channels[2].device = None;
+        channels[3].device = Some("débranchée".to_owned());
+        assert_eq!(followers(&channels, &outputs), "Master, Chat et Media");
     }
 
     #[test]

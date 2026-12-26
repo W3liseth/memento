@@ -65,7 +65,7 @@ Six canaux de base : Master, Game, Chat, Media, Aux et Micro. Le bouton `+` à d
 - Chaque application qui joue du son apparaît sous un canal. La glisser vers un autre canal pour la déplacer, cliquer dessus pour son volume propre.
 - Les jeux, messageries et lecteurs connus sont rangés automatiquement. Le reste attend sous Master, « Sans canal ».
 - L'icône de lien fait suivre à un canal la sortie de Master. Cliquer dessus, ou choisir un périphérique dans la liste d'à côté, le détache.
-- « Raccourci de sortie » définit les touches qui passent Master à la sortie suivante, même en jeu. Aucun raccourci n'est défini au départ. Les canaux liés suivent, les autres gardent leur sortie.
+- « Raccourci de sortie » définit les touches qui passent Master à la sortie suivante, même en jeu. Aucun raccourci n'est défini au départ. Les canaux liés suivent, les autres gardent leur sortie. Une annonce par-dessus le jeu donne la nouvelle sortie et les canaux qui passent dessus ; elle se coupe avec celle des clips.
 - « Périphériques » masque ceux dont on ne se sert pas : ils disparaissent des listes et le raccourci les saute. Un périphérique en service ne peut pas être masqué. Windows continue de les voir, et peut toujours en choisir un lui-même.
 - Le curseur sous Game et Chat baisse l'un au profit de l'autre.
 - Master et Micro règlent les périphériques par défaut de Windows.
