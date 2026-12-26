@@ -309,6 +309,10 @@ pub struct Config {
     /// Dernière place de la fenêtre et dernière page, reprises à l'ouverture.
     pub window: Option<WindowPlace>,
     pub page: Page,
+    /// Demande à GitHub, à l'ouverture puis de temps en temps, s'il existe une version récente.
+    pub check_updates: bool,
+    /// Dernière version ouverte : les nouveautés d'une mise à jour ne s'affichent qu'une fois.
+    pub seen_version: Option<String>,
 }
 
 impl Default for Config {
@@ -335,6 +339,8 @@ impl Default for Config {
             appearance: Appearance::default(),
             window: None,
             page: Page::Mixer,
+            check_updates: true,
+            seen_version: None,
         }
     }
 }

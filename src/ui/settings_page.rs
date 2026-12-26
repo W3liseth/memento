@@ -8,7 +8,7 @@ use eframe::egui::{
 use super::App;
 use super::theme::{self, icons, *};
 use super::widgets::{focus_ring, hint, section, slider, switch, warning};
-use crate::{autostart, system};
+use crate::autostart;
 
 impl App {
     pub(super) fn settings_page(&mut self, ui: &mut Ui) {
@@ -16,50 +16,49 @@ impl App {
             ui.set_max_width(720.0);
             ui.spacing_mut().item_spacing.y = 10.0;
             section(ui, "Apparence", |ui| self.appearance(ui));
-            if cfg!(not(windows)) {
-                let missing = format!(
-                    "Mixage, enregistrement, lecteur de clips, raccourcis globaux et zone de notification n'existent pour l'instant que sous Windows. Sur {}, Memento range les clips et les ouvre dans le lecteur du bureau.",
-                    system::NAME
-                );
-                section(ui, "Version", |ui| hint(ui, &missing));
-                return;
+            if cfg!(windows) {
+                self.windows_settings(ui);
             }
-            section(ui, "Fermeture", |ui| {
-                switch(
-                    ui,
-                    &mut self.config.close_to_tray,
-                    "Garder Memento dans la zone de notification",
-                );
-                hint(
-                    ui,
-                    if self.config.close_to_tray {
-                        "Fermer la fenêtre laisse tourner le tampon, les raccourcis et les canaux. Cliquer sur l'icône pour la rouvrir, clic droit pour quitter."
-                    } else {
-                        "Fermer la fenêtre arrête Memento, tampon compris."
-                    },
-                );
-                if let Some(error) = &self.tray_failure {
-                    warning(ui, error);
+            section(ui, "Version", |ui| self.version_settings(ui));
+        });
+    }
+
+    fn windows_settings(&mut self, ui: &mut Ui) {
+        section(ui, "Fermeture", |ui| {
+            switch(
+                ui,
+                &mut self.config.close_to_tray,
+                "Garder Memento dans la zone de notification",
+            );
+            hint(
+                ui,
+                if self.config.close_to_tray {
+                    "Fermer la fenêtre laisse tourner le tampon, les raccourcis et les canaux. Cliquer sur l'icône pour la rouvrir, clic droit pour quitter."
+                } else {
+                    "Fermer la fenêtre arrête Memento, tampon compris."
+                },
+            );
+            if let Some(error) = &self.tray_failure {
+                warning(ui, error);
+            }
+        });
+        section(ui, "Démarrage", |ui| {
+            let before = self.autostart;
+            switch(ui, &mut self.autostart, "Démarrer avec Windows");
+            if self.autostart != before {
+                if let Err(e) = autostart::set(self.autostart) {
+                    self.notify_error(format!("Démarrage inchangé : {e:#}"));
                 }
-            });
-            section(ui, "Démarrage", |ui| {
-                let before = self.autostart;
-                switch(ui, &mut self.autostart, "Démarrer avec Windows");
-                if self.autostart != before {
-                    if let Err(e) = autostart::set(self.autostart) {
-                        self.notify_error(format!("Démarrage inchangé : {e:#}"));
-                    }
-                    self.autostart = autostart::is_enabled();
-                }
-                hint(
-                    ui,
-                    if self.config.close_to_tray {
-                        "Memento s'ouvre directement dans la zone de notification, sans fenêtre, tampon actif."
-                    } else {
-                        "La fenêtre s'ouvre avec la session, tampon actif."
-                    },
-                );
-            });
+                self.autostart = autostart::is_enabled();
+            }
+            hint(
+                ui,
+                if self.config.close_to_tray {
+                    "Memento s'ouvre directement dans la zone de notification, sans fenêtre, tampon actif."
+                } else {
+                    "La fenêtre s'ouvre avec la session, tampon actif."
+                },
+            );
         });
     }
 

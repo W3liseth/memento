@@ -1,5 +1,7 @@
 name: Compilation
 
+# À chaque envoi : vérifications, compilation et installeurs des trois systèmes.
+# Sur master, une « version » de Cargo.toml pas encore publiée devient une release.
 on:
   push:
   pull_request:
@@ -8,49 +10,150 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # Une publication commencée va jusqu'au bout.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      publish: ${{ steps.version.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Version de Cargo.toml
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')
+          # Échoue tout de suite si CHANGELOG.md ne décrit pas cette version.
+          sh installeurs/notes.sh "$version" > /dev/null
+          publish=false
+          if [ "$GITHUB_REF" = refs/heads/master ] && [ "$GITHUB_EVENT_NAME" != pull_request ]; then
+            published=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[] | select(.draft | not) | .tag_name')
+            grep -qxF "v$version" <<< "$published" || publish=true
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          echo "Version $version, à publier : $publish" >> "$GITHUB_STEP_SUMMARY"
+
   compile:
+    needs: version
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: windows-latest
-            program: target/release/memento.exe
-          - os: macos-latest
-            program: target/release/memento
-          - os: ubuntu-latest
-            program: target/release/memento
+        # Ubuntu 22.04 : le programme marche alors sur les distributions sorties depuis 2022.
+        os: [windows-latest, macos-latest, ubuntu-22.04]
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      MACOSX_DEPLOYMENT_TARGET: '11.0'
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
       - name: Rust
         run: |
           rustup toolchain install stable --profile minimal --component clippy,rustfmt
           rustup default stable
+          if [ "$RUNNER_OS" = macOS ]; then
+            rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          fi
+          echo "RUST=$(rustc -V | cut -d' ' -f2)" >> "$GITHUB_ENV"
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+            !target/installeurs
+          key: ${{ matrix.os }}-${{ env.RUST }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ matrix.os }}-${{ env.RUST }}-
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
-      - run: cargo build --locked --release
-      # La fenêtre doit s'ouvrir et tenir, pas seulement compiler.
-      - name: Lancement sur macOS
-        if: runner.os == 'macOS'
+
+      - name: Programme
         run: |
-          export MEMENTO_DATA_DIR="$RUNNER_TEMP/memento"
-          ./target/release/memento > lancement.txt 2>&1 &
-          pid=$!
-          sleep 10
-          screencapture -x lancement.png || true
-          cat lancement.txt
-          kill "$pid"
+          if [ "$RUNNER_OS" = macOS ]; then
+            cargo build --locked --release --target aarch64-apple-darwin --target x86_64-apple-darwin
+          else
+            cargo build --locked --release
+          fi
+          cargo run --locked --release --example icones -- target/icones
+          rm -rf target/installeurs
+
+      - name: Installeur Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup --no-progress -y }
+          & $iscc /Qp "/DVersion=$env:VERSION" installeurs\windows.iss
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          bash -c 'gzip -9 -c target/release/memento.exe > target/installeurs/memento-windows-x86_64.exe.gz'
+      - name: Installeur macOS
+        if: runner.os == 'macOS'
+        run: sh installeurs/macos.sh "$VERSION"
+      - name: Installeur Linux
+        if: runner.os == 'Linux'
+        run: sh installeurs/linux.sh "$VERSION"
+
+      # Le fichier que Memento télécharge pour se mettre à jour, essayé sur ce système.
+      - name: Mise à jour
+        run: |
+          package=$(ls "$PWD"/target/installeurs/memento-*.gz)
+          if [ "$RUNNER_OS" = Windows ]; then package=$(cygpath -w "$package"); fi
+          MEMENTO_TEST_PACKAGE=$package cargo test --locked published_package -- --ignored
+
+      - name: Essai de l'installeur Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: installeurs\essai-windows.ps1 $env:VERSION
+      - name: Essai de l'installeur macOS
+        if: runner.os == 'macOS'
+        run: sh installeurs/essai-macos.sh "$VERSION"
+      - name: Essai de l'installeur Linux
+        if: runner.os == 'Linux'
+        run: sh installeurs/essai-linux.sh "$VERSION"
       - uses: actions/upload-artifact@v7
-        if: runner.os == 'macOS' && !cancelled()
+        if: ${{ !cancelled() }}
         with:
-          name: lancement-macOS
-          path: lancement.png
+          name: essai-${{ runner.os }}
+          path: target/essai
           if-no-files-found: ignore
+
       - uses: actions/upload-artifact@v7
         with:
-          name: memento-${{ runner.os }}
-          path: ${{ matrix.program }}
+          name: installeurs-${{ runner.os }}
+          path: target/installeurs/*
           if-no-files-found: error
+
+  release:
+    needs: [version, compile]
+    if: needs.version.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: installeurs-*
+          path: installeurs-prets
+          merge-multiple: true
+      # La release ne devient visible qu'une fois tous ses fichiers envoyés.
+      - name: Release
+        run: |
+          sh installeurs/notes.sh "$VERSION" > notes.md
+          ls -l installeurs-prets
+          test "$(ls installeurs-prets | wc -l)" = 6
+          gh release create "v$VERSION" installeurs-prets/* \
+            --target "$GITHUB_SHA" --title "Memento $VERSION" --notes-file notes.md

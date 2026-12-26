@@ -100,5 +100,6 @@ impl App {
             );
             widgets::focus_ring(ui, &response, hit, RADIUS);
         }
+        self.update_button(ui, rect);
     }
 }

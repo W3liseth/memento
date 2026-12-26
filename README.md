@@ -2,11 +2,25 @@
 
 Mixeur audio par canaux et replay vidéo instantané, en Rust avec egui.
 
-```powershell
-cargo run --release
-```
+## Installer
 
-Le programme autonome est `target\release\memento.exe` sous Windows, `target/release/memento` ailleurs. Il faut Rust 1.95 ou plus récent.
+Les installeurs sont sur la [page des versions](https://github.com/W3liseth/memento/releases/latest). Aucun ne demande de droits d'administrateur.
+
+| Système | Fichier | Emplacement |
+| --- | --- | --- |
+| Windows 10 2004 ou plus récent | `Memento-…-Windows.exe` | `%LOCALAPPDATA%\Programs\Memento` |
+| macOS 11 ou plus récent, Apple et Intel | `Memento-…-macOS.dmg`, à glisser dans Applications | `/Applications` |
+| Linux x86_64 (glibc 2.35 : Ubuntu 22.04, Debian 12…) | `sh Memento-…-Linux-x86_64.run` | `~/.local/opt/memento` |
+
+**Memento n'a pas de certificat payant : Windows et macOS affichent un avertissement au premier lancement.** Sous Windows, « Informations complémentaires » puis « Exécuter quand même ». Sous macOS, ouvrir Memento une fois, puis Réglages Système > Confidentialité et sécurité > « Ouvrir quand même ».
+
+Pour désinstaller : les applications installées de Windows, la corbeille de macOS, ou le même fichier `.run` suivi de `--desinstaller`. Les clips et les réglages restent.
+
+### Mises à jour
+
+Memento demande à GitHub s'il existe une nouvelle version, à l'ouverture puis toutes les 6 heures. Un bouton « Mise à jour » apparaît alors en bas du menu latéral : il montre les nouveautés, télécharge le programme, le vérifie, le remplace et rouvre Memento. Rien ne s'installe sans ce clic, et le tampon en cours est perdu au redémarrage.
+
+La recherche automatique se coupe dans Réglages > Version. Les nouveautés de la version installée s'y relisent.
 
 ## Systèmes
 
@@ -22,13 +36,27 @@ Memento compile pour Windows, macOS et Linux, **mais le mixage, l'enregistrement
 | Barre de titre intégrée, transparence, zone de notification, démarrage automatique | oui | non |
 | Place de la fenêtre retrouvée | écran, position et taille | taille |
 
-Pour compiler :
+## Compiler
+
+```powershell
+cargo run --release
+```
+
+Le programme autonome est `target\release\memento.exe` sous Windows, `target/release/memento` ailleurs. Il faut Rust 1.95 ou plus récent, et :
 
 - **Windows** : les outils C++ de Visual Studio.
 - **macOS** : `xcode-select --install`.
 - **Linux** (Debian, Ubuntu) : `sudo apt install build-essential`. À l'usage, la corbeille passe par `gio` et l'ouverture des clips par `xdg-open`.
 
-`.github/workflows/ci.yml` vérifie, teste et compile sur les trois systèmes à chaque envoi sur GitHub, et y laisse les programmes à télécharger.
+### Publier une version
+
+1. Changer `version` dans `Cargo.toml`.
+2. Décrire la version dans `CHANGELOG.md`, sous un titre `## <version>`. C'est ce texte que l'application affiche.
+3. Envoyer sur `master`.
+
+`.github/workflows/ci.yml` vérifie, teste, compile et crée les installeurs des trois systèmes à chaque envoi, puis les essaie. Si la version de `Cargo.toml` n'est pas encore publiée, il crée la release `v<version>`. Sans section dans `CHANGELOG.md`, il échoue dès le départ.
+
+Les scripts sont dans `installeurs`. Les fichiers `memento-*.gz` de la release servent à la mise à jour intégrée : ne pas les renommer ni les retirer.
 
 ## Mixage
 
@@ -108,6 +136,8 @@ Cliquer sur un clip l'ouvre dans Memento.
 
 Ces trois interrupteurs sont désactivés au départ.
 
+- **Chercher les mises à jour automatiquement** : activé au départ, voir [Mises à jour](#mises-à-jour).
+
 Memento se rouvre là où il était : même écran, même taille, agrandi ou non, sur la même page. Si l'écran a été débranché, la fenêtre revient sur le plus proche.
 
 ## Limites
@@ -129,7 +159,7 @@ Memento se rouvre là où il était : même écran, même taille, agrandi ou non
 | Tampon en cours (effacé à l'arrêt) | `%LOCALAPPDATA%\Memento\buffer` | | |
 | Clips | `Vidéos\Memento\<Jeu>` | `~/Movies/Memento` | `Vidéos/Memento` |
 
-`MEMENTO_DATA_DIR` redirige le tout vers un dossier de test.
+`MEMENTO_DATA_DIR` redirige le tout vers un dossier de test, et `MEMENTO_UPDATE_URL` la recherche des mises à jour vers un autre serveur.
 
 ## Code
 
@@ -145,6 +175,7 @@ Ce qui dépend du système est dans des fichiers `windows.rs` et `unix.rs` (macO
 | `tray` | Icône de la zone de notification, rappel de la fenêtre |
 | `autostart` | Démarrage avec Windows |
 | `window` | Place de la fenêtre, transparence, cadre sans la barre de titre de Windows |
+| `update` | Recherche, téléchargement et mise en place d'une nouvelle version |
 | `system` | Dossiers, horloge, instance unique |
 | `logo` | Dessin du logo, partagé avec `build.rs` pour l'icône du programme |
 | `library` | Liste des clips, vignettes, corbeille |
@@ -154,4 +185,4 @@ Ce qui dépend du système est dans des fichiers `windows.rs` et `unix.rs` (macO
 cargo test
 ```
 
-Dix tests sont ignorés par défaut : ils ouvrent le micro, sollicitent la carte graphique, modifient le routage audio, écrivent 5 Go, filment un écran ou ont besoin d'un clip (`MEMENTO_TEST_CLIP`, et `MEMENTO_TEST_OUT` pour les fichiers produits).
+Onze tests sont ignorés par défaut : ils ouvrent le micro, sollicitent la carte graphique, modifient le routage audio, écrivent 5 Go, filment un écran, ou ont besoin d'un clip (`MEMENTO_TEST_CLIP`, et `MEMENTO_TEST_OUT` pour les fichiers produits) ou d'un fichier de mise à jour (`MEMENTO_TEST_PACKAGE`).

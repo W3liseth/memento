@@ -4,22 +4,32 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
 description = "Mixeur audio par canaux et replay vidéo instantané"
+repository = "https://github.com/W3liseth/memento"
 
 [dependencies]
 anyhow = "1.0.105"
 eframe = "0.38.1"
 egui-phosphor = { version = "0.15.0", features = ["fill"] }
+flate2 = "1.1"
 # Réduction de bruit du micro : RNNoise, réécrit en Rust.
 nnnoiseless = { version = "0.5.2", default-features = false }
 parking_lot = "0.13.0"
 png = "0.18.1"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
+sha2 = "0.11"
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
 # Requis par la macro `windows::core::implement`.
 windows-core = "0.62.2"
+
+# Le chiffrement de Windows et de macOS suffit ; Linux n'en a pas qui soit présent partout.
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+ureq = { version = "3.6", default-features = false, features = ["native-tls-no-default"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ureq = { version = "3.6", default-features = false, features = ["rustls"] }
 
 [target.'cfg(windows)'.dependencies.windows]
 version = "0.62.2"
@@ -79,6 +89,9 @@ rfd = "0.18"
 [build-dependencies]
 ico = "0.6.0"
 winresource = "0.1.31"
+
+[dev-dependencies]
+ico = "0.6.0"
 
 [lints.clippy]
 undocumented_unsafe_blocks = "allow"

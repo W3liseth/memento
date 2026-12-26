@@ -21,4 +21,5 @@ pub mod sound;
 pub mod system;
 mod tray;
 pub mod ui;
+mod update;
 mod window;

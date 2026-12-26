@@ -51,6 +51,17 @@ pub fn default_clips_dir() -> PathBuf {
     override_dir().map_or_else(os::clips_dir, |dir| dir.join("clips"))
 }
 
+/// Attend que l'instance qui se ferme laisse la place, après une mise à jour.
+pub fn wait_for_instance() -> Option<SingleInstance> {
+    for _ in 0..200 {
+        if let Some(instance) = SingleInstance::acquire() {
+            return Some(instance);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    None
+}
+
 /// Nom propre à cette instance : une instance de test ignore l'application normale.
 pub fn instance_name() -> String {
     use std::hash::{DefaultHasher, Hash, Hasher};

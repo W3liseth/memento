@@ -13,6 +13,7 @@ mod status_bar;
 mod theme;
 #[cfg(windows)]
 mod title_bar;
+mod updates;
 mod widgets;
 
 use std::collections::{BTreeMap, HashMap};
@@ -34,6 +35,7 @@ use crate::config::{Appearance, CaptureConfig, ChannelId, Config, Page};
 use crate::hotkey::{Action, Bindings, HotkeyListener};
 use crate::library::{Clip, Library, Reply};
 use crate::tray::{self, Request, Tray};
+use crate::update::{self, Updater};
 use crate::{autostart, logo, overlay, system, window};
 use theme::{icons, *};
 
@@ -49,11 +51,21 @@ const SAVE_DELAY: Duration = Duration::from_millis(500);
 const MAX_PICTURES: usize = 240;
 
 pub fn run() -> eframe::Result {
+    let has_argument = |wanted: &str| std::env::args().any(|a| a == wanted);
+    if has_argument(update::VERSION_ARGUMENT) {
+        println!("{}", update::VERSION);
+        return Ok(());
+    }
     if audio::run_guard() {
         return Ok(());
     }
-    let launched_with_session = std::env::args().any(|a| a == autostart::ARGUMENT);
-    let Some(_instance) = system::SingleInstance::acquire() else {
+    let launched_with_session = has_argument(autostart::ARGUMENT);
+    let instance = if has_argument(update::RESTART_ARGUMENT) {
+        system::wait_for_instance()
+    } else {
+        system::SingleInstance::acquire()
+    };
+    let Some(_instance) = instance else {
         if !launched_with_session {
             tray::reopen(&system::instance_name());
         }
@@ -261,6 +273,9 @@ pub(crate) struct App {
     quitting: bool,
     autostart: bool,
 
+    updater: Updater,
+    updates_ui: updates::UpdatesUi,
+
     page: Page,
     toasts: Vec<Toast>,
     was_focused: bool,
@@ -269,11 +284,12 @@ pub(crate) struct App {
 impl App {
     fn new(
         cc: &eframe::CreationContext<'_>,
-        config: Config,
+        mut config: Config,
         load_error: Option<String>,
         start_hidden: bool,
     ) -> anyhow::Result<Self> {
         theme::install(&cc.egui_ctx);
+        let loaded = config.clone();
         let window = window::adopt(cc, config.window.as_ref());
 
         let plan = MixPlan::from_config(&config);
@@ -311,6 +327,7 @@ impl App {
         if hidden && let Some(window) = window {
             window::cloak(window, true);
         }
+        let updates_ui = updates::UpdatesUi::new(&mut config);
         let library = Library::spawn(waker())?;
         library.scan(&config.capture.clips_dir);
 
@@ -349,10 +366,12 @@ impl App {
             hidden,
             quitting: false,
             autostart: autostart::is_enabled(),
+            updater: Updater::new(waker()),
+            updates_ui,
             page: config.page,
             toasts: Vec::new(),
             was_focused: false,
-            saved: config.clone(),
+            saved: loaded,
             unsaved_since: None,
             config,
         };
@@ -674,6 +693,7 @@ impl eframe::App for App {
         self.receive(ctx);
         self.settle(ctx);
         self.follow_tray(ctx);
+        self.follow_updates(ctx);
         let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         if self.hidden || minimized {
             self.commit(ctx);
@@ -703,6 +723,7 @@ impl eframe::App for App {
         } else {
             self.pages(ui);
         }
+        self.updates_window(&ctx);
         self.show_toasts(&ctx);
 
         self.remember_window(&ctx);
@@ -716,6 +737,12 @@ impl eframe::App for App {
         }
         if self.config != self.saved {
             self.save();
+        }
+        // Le successeur attend la fin de ce programme-ci avant d'ouvrir sa fenêtre.
+        if let Some(program) = &self.updates_ui.successor
+            && let Err(e) = update::restart(program)
+        {
+            eprintln!("{e:#}");
         }
     }
 
