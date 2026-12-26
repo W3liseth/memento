@@ -1,0 +1,56 @@
+name: Compilation
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compile:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            program: target/release/memento.exe
+          - os: macos-latest
+            program: target/release/memento
+          - os: ubuntu-latest
+            program: target/release/memento
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cargo build --locked --release
+      # La fenêtre doit s'ouvrir et tenir, pas seulement compiler.
+      - name: Lancement sur macOS
+        if: runner.os == 'macOS'
+        run: |
+          export MEMENTO_DATA_DIR="$RUNNER_TEMP/memento"
+          ./target/release/memento > lancement.txt 2>&1 &
+          pid=$!
+          sleep 10
+          screencapture -x lancement.png || true
+          cat lancement.txt
+          kill "$pid"
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'macOS' && !cancelled()
+        with:
+          name: lancement-macOS
+          path: lancement.png
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v7
+        with:
+          name: memento-${{ runner.os }}
+          path: ${{ matrix.program }}
+          if-no-files-found: error

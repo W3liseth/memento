@@ -1,0 +1,157 @@
+# Memento
+
+Mixeur audio par canaux et replay vidéo instantané, en Rust avec egui.
+
+```powershell
+cargo run --release
+```
+
+Le programme autonome est `target\release\memento.exe` sous Windows, `target/release/memento` ailleurs. Il faut Rust 1.95 ou plus récent.
+
+## Systèmes
+
+Memento compile pour Windows, macOS et Linux, **mais le mixage, l'enregistrement et le lecteur n'existent pour l'instant que sous Windows** (10 2004 ou plus récent). Ailleurs, l'interface s'ouvre et le dit là où il manque quelque chose. La suite de ce document décrit la version Windows.
+
+| | Windows | macOS et Linux |
+| --- | --- | --- |
+| Mixage, effets, Micro Studio | oui | non |
+| Tampon, clips, raccourcis globaux | oui | non |
+| Lecteur et éditeur | oui | non : un clip s'ouvre dans le lecteur du bureau |
+| Liste des clips : recherche, favoris, renommage, corbeille, copie | oui | oui, sans vignettes |
+| Couleurs de l'interface | oui | oui |
+| Barre de titre intégrée, transparence, zone de notification, démarrage automatique | oui | non |
+| Place de la fenêtre retrouvée | écran, position et taille | taille |
+
+Pour compiler :
+
+- **Windows** : les outils C++ de Visual Studio.
+- **macOS** : `xcode-select --install`.
+- **Linux** (Debian, Ubuntu) : `sudo apt install build-essential`. À l'usage, la corbeille passe par `gio` et l'ouverture des clips par `xdg-open`.
+
+`.github/workflows/ci.yml` vérifie, teste et compile sur les trois systèmes à chaque envoi sur GitHub, et y laisse les programmes à télécharger.
+
+## Mixage
+
+Six canaux de base : Master, Game, Chat, Media, Aux et Micro. Le bouton `+` à droite en ajoute d'autres, avec un nom et une icône. Le menu `…` d'un canal ajouté permet de changer les deux.
+
+- Chaque application qui joue du son apparaît sous un canal. La glisser vers un autre canal pour la déplacer, cliquer dessus pour son volume propre.
+- Les jeux, messageries et lecteurs connus sont rangés automatiquement. Le reste attend sous Master, « Sans canal ».
+- L'icône de lien fait suivre à un canal la sortie de Master. Cliquer dessus, ou choisir un périphérique dans la liste d'à côté, le détache.
+- « Raccourci de sortie » définit les touches qui passent Master à la sortie suivante, même en jeu. Aucun raccourci n'est défini au départ. Les canaux liés suivent, les autres gardent leur sortie.
+- « Périphériques » masque ceux dont on ne se sert pas : ils disparaissent des listes et le raccourci les saute. Un périphérique en service ne peut pas être masqué. Windows continue de les voir, et peut toujours en choisir un lui-même.
+- Le curseur sous Game et Chat baisse l'un au profit de l'autre.
+- Master et Micro règlent les périphériques par défaut de Windows.
+- La barre d'un canal se remplit jusqu'au niveau qui en sort réellement, volume compris : elle ne dépasse jamais la poignée.
+- Double-clic sur un fader : retour à 100 %. La molette et les flèches fonctionnent aussi.
+
+### Effets par canal
+
+Chaque canal a son onglet en haut de la page, que le bouton à côté de son nom ouvre aussi. Un point sur l'onglet signale des effets allumés. Ceux de Master s'ajoutent à ceux de chaque canal.
+
+- **Égaliseur** : neuf préréglages (FPS compétitif, Film, Nuit…), cinq points à déplacer et trois curseurs Basses, Voix et Aigus. Sur un point, la molette change la largeur de bande et un double-clic le remet à zéro.
+- **Boost de volume** : jusqu'à +12 dB. Un limiteur empêche la saturation.
+- **Volume régulier** : remonte les passages discrets et retient les trop forts.
+- **Largeur stéréo** : écarte ou rapproche la gauche et la droite.
+
+**Un effet allumé retarde le son du canal de 50 à 100 ms, selon la sortie.** L'essentiel vient de Windows : Memento doit capter le son de l'application avant de le rejouer. Tout éteindre rend le son direct, à préférer pour un jeu où le temps de réaction compte.
+
+### Micro Studio
+
+Sur l'onglet Micro, « Micro Studio » coupe les grondements, réduit le bruit de fond, réchauffe la voix, adoucit les S et tient un volume constant. L'égaliseur du micro a six préréglages de voix.
+
+- Les clips enregistrent le micro traité, sans rien installer.
+- Pour que Discord ou un jeu l'entende, il faut un câble audio virtuel comme [VB-CABLE](https://vb-audio.com/Cable/). Choisir ce câble dans « Envoyer aussi vers », puis la sortie du même câble comme micro dans Discord.
+- « S'écouter » fait entendre le résultat, et se coupe en quittant l'onglet. À utiliser au casque.
+
+## Tampon et clips
+
+Le tampon garde en permanence les dernières minutes, et le raccourci (Ctrl + F9 au départ) les enregistre en MP4. Il démarre à chaque ouverture de Memento ; l'interrupteur en bas à gauche le met en pause jusqu'à la fermeture. Si la source est une fenêtre pas encore ouverte, il réessaie toutes les 5 secondes.
+
+La section Clips liste les enregistrements : recherche, filtre par jeu, favoris, renommage, corbeille. Les réglages de capture sont en haut, sur une ligne de menus déroulants :
+
+- la source (jeu, écran ou fenêtre), la durée du tampon (15 s à 20 min) et l'image (qualité, résolution, images par seconde, curseur) ;
+- le son enregistré, le raccourci, puis le dossier des clips et ce qui signale un enregistrement.
+
+La qualité fixe le débit vidéo, donc la netteté et le poids. En 1440p à 60 i/s, « Très élevée » vise 120 Mbit/s, soit jusqu'à 4,5 Go pour 5 minutes, et « Élevée » 80 Mbit/s.
+
+Une annonce s'affiche par-dessus le jeu quand un clip est enregistré. Elle est exclue des captures d'écran de Windows, donc absente des vidéos. Elle ne peut pas s'afficher sur un jeu en plein écran exclusif : utiliser le mode fenêtré sans bordure.
+
+## Lecteur et éditeur
+
+Cliquer sur un clip l'ouvre dans Memento.
+
+- **Couper** : tirer les poignées de la frise, ou placer la tête de lecture et appuyer sur `I` (début) ou `O` (fin). « Enregistrer la coupe » crée un nouveau fichier à côté de l'original, qui n'est jamais modifié. L'image est recopiée sans perte.
+- **Régler le son** : chaque canal qui a joué pendant le clip a sa piste, avec son volume de 0 à 200 %. Si un volume change, la coupe ne contient plus qu'un seul mixage, et une piste coupée n'y est plus.
+- **Copier** : met le fichier dans le presse-papiers, à coller dans Discord ou un dossier.
+
+| Touche | Action |
+| --- | --- |
+| Espace | Lire ou mettre en pause |
+| ← → | Image précédente ou suivante |
+| Maj + ← → | 5 secondes en arrière ou en avant |
+| Origine, Fin | Début ou fin de la coupe |
+| I, O | Placer le début ou la fin de la coupe |
+| F, M | Plein écran, muet |
+| Échap | Quitter le plein écran, puis l'éditeur |
+
+**Une coupe peut contenir jusqu'à 2 secondes d'images avant son début**, cachées à la lecture : une vidéo ne peut être recopiée qu'à partir d'une image complète. Un logiciel de montage peut les retrouver.
+
+**Avec « Jeu au premier plan », l'écran principal est filmé en entier quand aucun jeu n'est en plein écran**, messages et notifications compris. Choisir « Fenêtre » pour ne filmer qu'une application.
+
+## Réglages
+
+- **Couleur d'accentuation** : huit couleurs proposées, ou la sienne avec `+`. Elle s'applique aussi à l'annonce affichée sur le jeu. Une couleur trop sombre est éclaircie pour rester lisible.
+- **Couleur de fond** : huit fonds proposés, ou le sien avec `+`. Les cartes et les textes secondaires s'y accordent. Un fond trop clair est assombri pour que le texte reste lisible.
+- **Effet de transparence** : laisse voir, floue, ce qui se trouve derrière la fenêtre, barre de titre comprise. « Intensité » règle sa force. Il demande Windows 11, une carte graphique compatible DirectX 12 et « Effets de transparence » activé dans Windows.
+- **Garder Memento dans la zone de notification** : fermer la fenêtre laisse tourner le tampon, les raccourcis et les canaux. Cliquer sur l'icône rouvre la fenêtre ; le clic droit propose de clipper, de mettre le tampon en pause ou de quitter.
+- **Démarrer avec Windows** : la fenêtre s'ouvre avec la session, ou reste dans la zone de notification si l'option précédente est active. L'inscription vise l'exécutable en cours : la refaire si on le déplace.
+
+Ces trois interrupteurs sont désactivés au départ.
+
+Memento se rouvre là où il était : même écran, même taille, agrandi ou non, sur la même page. Si l'écran a été débranché, la fenêtre revient sur le plus proche.
+
+## Limites
+
+- Memento n'installe pas de pilote audio : ses canaux n'apparaissent pas comme périphériques dans Windows, et il n'y a pas de son spatial 7.1.
+- Pour appliquer des effets, Memento rend l'application presque muette et rejoue son son lui-même. S'il s'arrête brutalement, un second processus `memento.exe` rend son volume à l'application. Après une coupure de courant, c'est l'ouverture suivante de Memento qui s'en charge.
+- Les effets ne touchent pas les sons système.
+- Le choix de sortie par application passe par une interface non documentée de Windows, celle qu'utilise le mélangeur de volume. Une mise à jour de Windows peut la casser ; l'application l'affiche alors.
+- SteelSeries Sonar déplace lui aussi les applications entre ses sorties. Pour éviter que les deux se contredisent, n'en laisser qu'un gérer les canaux.
+- Le lecteur lit les MP4 en H.264 avec du son AAC stéréo à 48 kHz, dont les clips de SteelSeries. Les autres s'ouvrent avec le lecteur de Windows.
+- L'éditeur n'ajoute pas de texte sur la vidéo et ne publie pas les clips en ligne.
+- Un raccourci déjà pris par un autre logiciel est signalé à côté de son réglage.
+
+## Fichiers
+
+| Contenu | Windows | macOS | Linux |
+| --- | --- | --- | --- |
+| Réglages (`config.json`) | `%APPDATA%\Memento` | `~/Library/Application Support/Memento` | `~/.config/memento` |
+| Tampon en cours (effacé à l'arrêt) | `%LOCALAPPDATA%\Memento\buffer` | | |
+| Clips | `Vidéos\Memento\<Jeu>` | `~/Movies/Memento` | `Vidéos/Memento` |
+
+`MEMENTO_DATA_DIR` redirige le tout vers un dossier de test.
+
+## Code
+
+Ce qui dépend du système est dans des fichiers `windows.rs` et `unix.rs` (macOS et Linux), choisis à la compilation.
+
+| Module | Rôle |
+| --- | --- |
+| `audio` | Sessions WASAPI, volumes, routage par application, traitement du son |
+| `effects` | Réglages des effets et préréglages |
+| `capture` | Windows Graphics Capture, encodage H.264 matériel, tampon sur disque, export MP4 |
+| `media` | Lecture et écriture MP4, AAC, lecteur, coupe |
+| `overlay` | Annonce par-dessus le jeu |
+| `tray` | Icône de la zone de notification, rappel de la fenêtre |
+| `autostart` | Démarrage avec Windows |
+| `window` | Place de la fenêtre, transparence, cadre sans la barre de titre de Windows |
+| `system` | Dossiers, horloge, instance unique |
+| `logo` | Dessin du logo, partagé avec `build.rs` pour l'icône du programme |
+| `library` | Liste des clips, vignettes, corbeille |
+| `ui` | Interface egui |
+
+```powershell
+cargo test
+```
+
+Dix tests sont ignorés par défaut : ils ouvrent le micro, sollicitent la carte graphique, modifient le routage audio, écrivent 5 Go, filment un écran ou ont besoin d'un clip (`MEMENTO_TEST_CLIP`, et `MEMENTO_TEST_OUT` pour les fichiers produits).
