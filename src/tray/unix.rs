@@ -2,7 +2,7 @@
 
 use anyhow::Result;
 
-use super::{Image, Request};
+use super::{Buffer, Image, Request};
 use crate::system::unavailable;
 
 /// N'existe jamais : `spawn` échoue toujours.
@@ -17,7 +17,7 @@ impl Tray {
         match *self {}
     }
 
-    pub fn update(&self, _visible: bool, _buffer_on: bool) {
+    pub fn update(&self, _visible: bool, _buffer: Buffer) {
         match *self {}
     }
 }

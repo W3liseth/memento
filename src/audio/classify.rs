@@ -121,6 +121,25 @@ const GAME_FOLDERS: &[&str] = &[
     "/games/heroic/",
 ];
 
+/// Compagnons d'un jeu, rangés dans son dossier : leur fenêtre n'est pas le jeu.
+const COMPANIONS: &[&str] = &["launcher", "crash", "setup", "anticheat", "unins"];
+
+/// Souvent en plein écran sans être des jeux.
+const WORK: &[&str] = &[
+    "powerpnt",
+    "soffice.bin",
+    "acrobat",
+    "acrord32",
+    "code",
+    "devenv",
+    "mstsc",
+    "vmconnect",
+    "vmware",
+    "virtualboxvm",
+    "obs64",
+    "windowsterminal",
+];
+
 const LAUNCHERS: &[&str] = &[
     "steam",
     "steamwebhelper",
@@ -159,9 +178,19 @@ fn is_in_game_folder(stem: &str, path: &Path) -> bool {
     GAME_FOLDERS.iter().any(|folder| path.contains(folder))
 }
 
-/// Une fenêtre plein écran est un jeu, sauf si c'est un navigateur, un lecteur ou une messagerie.
+/// Une fenêtre plein écran est un jeu, sauf si c'est un navigateur, un lecteur, une messagerie,
+/// un lanceur ou un outil de travail.
 pub fn is_probably_game(exe: &str, path: Option<&Path>) -> bool {
-    matches!(classify(exe, path), None | Some(ChannelId::GAME))
+    let stem = exe.strip_suffix(".exe").unwrap_or(exe);
+    !LAUNCHERS.contains(&stem)
+        && !WORK.contains(&stem)
+        && matches!(classify(exe, path), None | Some(ChannelId::GAME))
+}
+
+/// Programme installé avec les jeux : c'en est un même dans une fenêtre ordinaire.
+pub fn is_installed_game(exe: &str, path: &Path) -> bool {
+    classify(exe, Some(path)) == Some(ChannelId::GAME)
+        && !COMPANIONS.iter().any(|word| exe.contains(word))
 }
 
 #[cfg(test)]
@@ -193,5 +222,20 @@ mod tests {
     fn fullscreen_browser_is_not_a_game() {
         assert!(!is_probably_game("brave.exe", None));
         assert!(is_probably_game("inconnu.exe", None));
+        assert!(!is_probably_game("steamwebhelper.exe", None));
+        assert!(!is_probably_game("powerpnt.exe", None));
+    }
+
+    #[test]
+    fn a_game_in_a_window_is_known_by_its_folder() {
+        let folder = Path::new(r"D:\SteamLibrary\steamapps\common\Hunt Showdown 1896\bin");
+        let is_game = |exe: &str| is_installed_game(&exe.to_lowercase(), &folder.join(exe));
+        assert!(is_game("HuntGame.exe"));
+        assert!(!is_game("REDprelauncher.exe"));
+        assert!(!is_game("UnityCrashHandler64.exe"));
+        assert!(!is_installed_game(
+            "notepad.exe",
+            Path::new(r"C:\Windows\notepad.exe")
+        ));
     }
 }

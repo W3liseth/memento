@@ -8,6 +8,7 @@ use super::App;
 use super::theme::{self, icons_fill, *};
 use super::widgets::{self, format_duration};
 use crate::capture::State;
+use crate::config::Source;
 use crate::hotkey::Action;
 
 pub const HEIGHT: f32 = 84.0;
@@ -26,18 +27,31 @@ impl App {
 
     fn buffer_state(&mut self, ui: &mut Ui, rect: Rect) {
         let status = &self.status;
+        let follows_game = self.config.capture.source == Source::Auto;
         let (title, detail, color) = match &status.state {
             State::Off => (
-                "Tampon en pause",
+                "Tampon en pause".to_owned(),
                 "Rien n'est enregistré".to_owned(),
                 muted(),
             ),
-            State::Starting => ("Tampon", "Démarrage…".to_owned(), muted()),
+            State::Waiting => (
+                "Tampon en attente".to_owned(),
+                "Démarre dès qu'un jeu passe au premier plan".to_owned(),
+                TEXT,
+            ),
+            State::Starting => ("Tampon".to_owned(), "Démarrage…".to_owned(), muted()),
             State::Running(live) => (
-                "Tampon actif",
+                if follows_game {
+                    format!("Tampon actif sur {}", live.source)
+                } else {
+                    "Tampon actif".to_owned()
+                },
                 format!(
                     "{} · {}p · {:.0} i/s · {} sur {} · {}",
-                    live.source,
+                    live.process
+                        .as_ref()
+                        .filter(|_| follows_game)
+                        .unwrap_or(&live.source),
                     live.height,
                     status.measured_fps,
                     widgets::format_clock(status.buffered.as_secs_f64()),
@@ -47,7 +61,7 @@ impl App {
                 TEXT,
             ),
             State::Failed(reason) => (
-                "Tampon arrêté",
+                "Tampon arrêté".to_owned(),
                 if cfg!(windows) {
                     format!("{reason} · nouvel essai automatique")
                 } else {
@@ -69,9 +83,10 @@ impl App {
         }
 
         let left = switch.right() + 16.0;
-        let title = ui
-            .painter()
-            .layout_no_wrap(title.to_owned(), theme::display(16.0), color);
+        // Un titre de jeu peut être long : l'alerte garde sa place.
+        let kept = if warning.is_some() { 160.0 } else { 0.0 };
+        let room = rect.right() - left - kept;
+        let title = widgets::elided(ui, &title, theme::display(16.0), color, room);
         let line = rect.center().y - 12.0;
         let end = left + title.size().x;
         ui.painter()

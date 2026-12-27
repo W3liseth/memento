@@ -11,6 +11,7 @@ use eframe::egui::{
 use super::theme::{self, icons, icons_fill, *};
 use super::widgets::{self, format_bytes, format_clock};
 use super::{App, favorite_key};
+use crate::capture::State;
 use crate::config::ClipsView;
 use crate::library::{Clip, LocalTime};
 
@@ -283,7 +284,9 @@ impl App {
                     return;
                 }
                 ui.label(RichText::new("Les clips arriveront ici").font(theme::display(20.0)));
-                let how = if self.replay_on {
+                let how = if self.status.state == State::Waiting {
+                    "Lancer un jeu : le tampon démarre tout seul.".to_owned()
+                } else if self.replay_on {
                     format!(
                         "Appuyer sur {} pour garder les dernières {}.",
                         self.config.capture.hotkey,

@@ -73,7 +73,11 @@ impl App {
                     }
                 };
                 choice(ui, Source::Auto, "Jeu au premier plan".to_owned());
-                hint(ui, "Sans jeu en plein écran, filme l'écran principal.");
+                hint(
+                    ui,
+                    "Le tampon démarre avec le jeu et s'arrête quand il se ferme. Un jeu en \
+                     fenêtre qui n'est pas reconnu l'est une fois rangé dans le canal Game.",
+                );
                 caption(ui, "Écrans");
                 for monitor in &self.monitors {
                     let source = Source::Monitor {
@@ -267,7 +271,7 @@ impl App {
             switch(ui, &mut capture.overlay, "Annonce par-dessus le jeu");
             hint(
                 ui,
-                "Signale les clips et les changements de sortie audio, sans jamais apparaître dans \
+                "Signale le démarrage du tampon, les clips et les changements de sortie audio, sans jamais apparaître dans \
                  les vidéos. Un jeu en plein écran exclusif la masque : préférer le plein écran \
                  fenêtré.",
             );

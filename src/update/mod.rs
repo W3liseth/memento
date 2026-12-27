@@ -58,21 +58,14 @@ pub struct Note {
     pub text: String,
 }
 
-/// Nouveautés de ce programme depuis la version `seen`.
-pub fn news_since(seen: &str) -> Vec<Note> {
-    let Some(seen) = parse(seen) else {
-        return Vec::new();
-    };
-    let mut notes = changelog(CHANGELOG);
-    notes.retain(|n| parse(&n.version).is_some_and(|v| v > seen));
-    notes
+/// Ce programme est-il plus récent que la version `seen` ?
+pub fn is_newer_than(seen: &str) -> bool {
+    parse(seen).is_some_and(|seen| parse(VERSION).is_some_and(|current| current > seen))
 }
 
-/// Nouveautés de la version installée.
-pub fn current_news() -> Vec<Note> {
-    let mut notes = changelog(CHANGELOG);
-    notes.retain(|n| n.version == VERSION);
-    notes
+/// Notes de toutes les versions jusqu'à celle-ci, la plus récente en premier.
+pub fn history() -> Vec<Note> {
+    changelog(CHANGELOG)
 }
 
 fn changelog(text: &str) -> Vec<Note> {
@@ -465,10 +458,12 @@ mod tests {
     /// La publication reprend ce texte : sans lui, elle échouerait.
     #[test]
     fn this_version_has_its_release_notes() {
-        let notes = current_news();
-        assert_eq!(notes.len(), 1, "décrire la {VERSION} dans CHANGELOG.md");
-        assert!(!notes[0].text.is_empty());
-        assert!(news_since(VERSION).is_empty());
+        let notes = history();
+        assert_eq!(notes[0].version, VERSION, "décrire la {VERSION} en premier");
+        assert!(notes.iter().all(|n| !n.text.is_empty()));
+        assert!(notes.is_sorted_by(|a, b| parse(&a.version) > parse(&b.version)));
+        assert_eq!(notes.last().map(|n| n.version.as_str()), Some("0.1.0"));
+        assert!(is_newer_than("0.1.0") && !is_newer_than(VERSION));
     }
 
     /// Sert une version unique, comme GitHub.

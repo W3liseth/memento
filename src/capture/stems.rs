@@ -137,6 +137,8 @@ mod tests {
             failure: Default::default(),
             audio_warnings: Default::default(),
             subject: Default::default(),
+            game: Default::default(),
+            game_over: Default::default(),
             roster: Roster::default(),
         });
         session.store.set_format(VideoFormat {

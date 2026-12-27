@@ -31,6 +31,7 @@ use super::encoder::{Encoded, Encoder};
 use super::sources::{self, Resolved, Target};
 use super::store::{Track, VideoFormat};
 use super::{LiveInfo, Session, sleep_until};
+use crate::config::Source;
 use crate::media::gpu::{create_device, nv12_desc};
 use crate::system::{MediaSession, TICKS_PER_SECOND, now_ticks};
 
@@ -38,6 +39,9 @@ use crate::system::{MediaSession, TICKS_PER_SECOND, now_ticks};
 const SURFACES: usize = 12;
 const MAX_IN_FLIGHT: u32 = 9;
 const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(8);
+/// Un jeu fermé laisse le temps de clipper sa fin, ou de rouvrir sa fenêtre s'il change
+/// d'affichage.
+const FAREWELL: Duration = Duration::from_secs(10);
 
 pub(super) fn run(session: &Session) -> Result<()> {
     let _codecs = MediaSession::start()?;
@@ -47,10 +51,26 @@ pub(super) fn run(session: &Session) -> Result<()> {
     let config = &session.config;
     // Sans priorité, un jeu qui sature la carte graphique affame la capture.
     let device = create_device(7)?;
-    let mut resolved = sources::resolve(&config.source, None)?;
+    let follows_game = config.source == Source::Auto;
+    let known = session.game.lock().clone();
+    let mut resolved = match sources::resolve(&config.source, known.as_ref(), &session.roster) {
+        Ok(resolved) => resolved,
+        // Fermé pendant le démarrage : le superviseur attend le suivant.
+        Err(_) if follows_game => {
+            session.game_over.store(true, Ordering::Relaxed);
+            return Ok(());
+        }
+        Err(e) => return Err(e),
+    };
     let mut grabber = Grabber::open(&device, resolved.target, config.show_cursor)?;
 
-    let (width, height) = config.resolution.output_size(grabber.size());
+    // Un jeu s'ouvre souvent dans une petite fenêtre avant de prendre tout l'écran.
+    let screen = match resolved.target {
+        Target::Window(handle) if follows_game => sources::screen_size(handle),
+        _ => None,
+    };
+    let source_size = screen.unwrap_or_else(|| grabber.size());
+    let (width, height) = config.resolution.output_size(source_size);
     let format = VideoFormat {
         width,
         height,
@@ -63,6 +83,7 @@ pub(super) fn run(session: &Session) -> Result<()> {
 
     let mut live = LiveInfo {
         source: resolved.label.clone(),
+        process: resolved.process.clone(),
         encoder: encoder.name.clone(),
         width,
         height,
@@ -70,6 +91,10 @@ pub(super) fn run(session: &Session) -> Result<()> {
     };
     let mut subject = Subject::default();
     subject.update(session, &resolved);
+    if follows_game {
+        *session.game.lock() = Some(resolved.clone());
+    }
+    let mut closed_since = None;
 
     let interval = Duration::from_secs(1) / config.fps;
     let frame_ticks = TICKS_PER_SECOND / i64::from(config.fps);
@@ -132,7 +157,16 @@ pub(super) fn run(session: &Session) -> Result<()> {
             encoded = 0;
             second = Instant::now();
 
-            if let Ok(next) = sources::resolve(&config.source, Some(&resolved)) {
+            let next = sources::resolve(&config.source, Some(&resolved), &session.roster);
+            if next.is_ok() {
+                closed_since = None;
+            } else if follows_game
+                && closed_since.get_or_insert_with(Instant::now).elapsed() >= FAREWELL
+            {
+                session.game_over.store(true, Ordering::Relaxed);
+                return Ok(());
+            }
+            if let Ok(next) = next {
                 let lost = grabber.is_closed();
                 if next.target != resolved.target || lost {
                     // La fenêtre peut se fermer pendant l'ouverture : on réessaiera.
@@ -140,6 +174,10 @@ pub(super) fn run(session: &Session) -> Result<()> {
                         grabber = opened;
                         resolved = next;
                         live.source.clone_from(&resolved.label);
+                        live.process.clone_from(&resolved.process);
+                        if follows_game {
+                            *session.game.lock() = Some(resolved.clone());
+                        }
                         *session.live.lock() = Some(live.clone());
                     }
                 }
@@ -160,9 +198,11 @@ impl Subject {
     fn update(&mut self, session: &Session, resolved: &Resolved) {
         let name = if let Target::Window(_) = resolved.target {
             Some(resolved.label.clone())
-        } else if let Some((window, name)) = sources::foreground_game() {
-            self.window = Some(window);
-            Some(name)
+        } else if let Some(game) = sources::foreground_game(&session.roster) {
+            if let Target::Window(window) = game.target {
+                self.window = Some(window);
+            }
+            Some(game.label)
         } else if self.window.is_some_and(sources::window_exists) {
             return;
         } else {

@@ -20,7 +20,7 @@ Pour désinstaller : les applications installées de Windows, la corbeille de ma
 
 Memento demande à GitHub s'il existe une nouvelle version, à l'ouverture puis toutes les 6 heures. Un bouton « Mise à jour » apparaît alors en bas du menu latéral : il montre les nouveautés, télécharge le programme, le vérifie, le remplace et rouvre Memento. Rien ne s'installe sans ce clic, et le tampon en cours est perdu au redémarrage.
 
-La recherche automatique se coupe dans Réglages > Version. Les nouveautés de la version installée s'y relisent.
+La recherche automatique se coupe dans Réglages > Version. Les notes de toutes les versions s'y relisent.
 
 ## Systèmes
 
@@ -120,7 +120,11 @@ Memento s'adresse au serveur de son du bureau : PipeWire avec `pipewire-pulse`, 
 
 ## Tampon et clips
 
-Le tampon garde en permanence les dernières minutes, et le raccourci (Ctrl + F9 au départ) les enregistre en MP4. Il démarre à chaque ouverture de Memento ; l'interrupteur en bas à gauche le met en pause jusqu'à la fermeture. Si la source est une fenêtre pas encore ouverte, il réessaie toutes les 5 secondes.
+Le tampon garde en permanence les dernières minutes, et le raccourci (Ctrl + F9 au départ) les enregistre en MP4. L'interrupteur en bas à gauche le met en pause jusqu'à la fermeture de Memento.
+
+Avec la source « Jeu au premier plan », choisie au départ, il attend qu'un jeu soit lancé, dit lequel il enregistre, et s'arrête 10 secondes après sa fermeture. Un jeu est reconnu s'il occupe tout l'écran, s'il est installé dans un dossier de jeux (Steam, Epic, GOG…) ou si son application est rangée dans le canal Game. Quitter le jeu des yeux n'arrête rien.
+
+Avec un écran ou une fenêtre, il démarre dès l'ouverture de Memento. Si la source est une fenêtre pas encore ouverte, il réessaie toutes les 5 secondes.
 
 La section Clips liste les enregistrements : recherche, filtre par jeu, favoris, renommage, corbeille. Les réglages de capture sont en haut, sur une ligne de menus déroulants :
 
@@ -129,7 +133,7 @@ La section Clips liste les enregistrements : recherche, filtre par jeu, favoris,
 
 La qualité fixe le débit vidéo, donc la netteté et le poids. En 1440p à 60 i/s, « Très élevée » vise 120 Mbit/s, soit jusqu'à 4,5 Go pour 5 minutes, et « Élevée » 80 Mbit/s.
 
-Une annonce s'affiche par-dessus le jeu quand un clip est enregistré. Elle est exclue des captures d'écran de Windows, donc absente des vidéos. Elle ne peut pas s'afficher sur un jeu en plein écran exclusif : utiliser le mode fenêtré sans bordure.
+Une annonce s'affiche par-dessus le jeu quand le tampon démarre et quand un clip est enregistré. Elle est exclue des captures d'écran de Windows, donc absente des vidéos. Elle ne peut pas s'afficher sur un jeu en plein écran exclusif : utiliser le mode fenêtré sans bordure.
 
 ## Lecteur et éditeur
 
@@ -151,7 +155,7 @@ Cliquer sur un clip l'ouvre dans Memento.
 
 **Une coupe peut contenir jusqu'à 2 secondes d'images avant son début**, cachées à la lecture : une vidéo ne peut être recopiée qu'à partir d'une image complète. Un logiciel de montage peut les retrouver.
 
-**Avec « Jeu au premier plan », l'écran principal est filmé en entier quand aucun jeu n'est en plein écran**, messages et notifications compris. Choisir « Fenêtre » pour ne filmer qu'une application.
+**Avec un écran pour source, tout ce qui s'y affiche est filmé**, messages et notifications compris. « Jeu au premier plan » et « Fenêtre » ne filment qu'une application.
 
 ## Réglages
 

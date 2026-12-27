@@ -5,12 +5,30 @@ mod windows;
 
 use std::path::PathBuf;
 
+#[cfg(all(test, windows))]
+pub(super) use self::windows::PRETENDED_FRONT;
 #[cfg(windows)]
 pub(super) use self::windows::{
-    Resolved, Target, client_area, foreground_game, resolve, window_exists, window_minimized,
+    client_area, foreground_game, game_to_record, resolve, screen_size, window_exists,
+    window_minimized,
 };
 #[cfg(windows)]
 pub use self::windows::{list_monitors, list_windows};
+
+/// Ce que la capture doit filmer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Target {
+    Monitor(isize),
+    Window(isize),
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Resolved {
+    pub target: Target,
+    pub label: String,
+    /// Programme filmé, tel que le Gestionnaire des tâches le nomme.
+    pub process: Option<String>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MonitorInfo {
@@ -35,6 +53,11 @@ pub struct WindowInfo {
     pub exe: String,
     pub path: PathBuf,
     pub(super) handle: isize,
+}
+
+#[cfg(unix)]
+pub(super) fn game_to_record(_: &crate::audio::Roster, _: Option<&Resolved>) -> Option<Resolved> {
+    None
 }
 
 #[cfg(unix)]

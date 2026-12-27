@@ -20,13 +20,14 @@ const WIDTH: f32 = 500.0;
 enum Window {
     /// Version proposée, puis son installation.
     Offer,
-    /// Ce que la version installée apporte.
+    /// Notes de toutes les versions.
     News,
 }
 
 pub(super) struct UpdatesUi {
     window: Option<Window>,
-    news: Vec<Note>,
+    /// Versions jusqu'à celle installée, la plus récente en premier.
+    history: Vec<Note>,
     /// Emplacement du programme, relevé avant de le remplacer.
     program: Option<PathBuf>,
     /// Nouveau programme, à lancer en quittant.
@@ -37,10 +38,10 @@ impl UpdatesUi {
     /// Au premier lancement après une mise à jour, montre ce qu'elle apporte.
     pub(super) fn new(config: &mut Config) -> Self {
         let seen = config.seen_version.replace(VERSION.to_owned());
-        let news = seen.map_or_else(Vec::new, |seen| update::news_since(&seen));
+        let updated = seen.is_some_and(|seen| update::is_newer_than(&seen));
         Self {
-            window: (!news.is_empty()).then_some(Window::News),
-            news,
+            window: updated.then_some(Window::News),
+            history: update::history(),
             program: None,
             successor: None,
         }
@@ -140,8 +141,8 @@ impl App {
     /// Rend `true` pour fermer la fenêtre.
     fn news(&self, ui: &mut Ui, height: f32) -> bool {
         title(ui, &format!("Memento {VERSION}"));
-        hint(ui, "Ce que cette version apporte.");
-        notes(ui, &self.updates_ui.news, height);
+        hint(ui, "Ce que chaque version a apporté.");
+        notes(ui, &self.updates_ui.history, height);
         let close = |ui: &mut Ui| primary_button(ui, icons_fill::CHECK, "Continuer", true);
         ui.with_layout(Layout::right_to_left(Align::Center), close)
             .inner
@@ -156,7 +157,11 @@ impl App {
         title(ui, &format!("Memento {} est disponible", offer.version));
         let size = format_bytes(offer.size);
         hint(ui, &format!("Version installée : {VERSION} · {size}"));
-        notes(ui, &offer.notes, height);
+        notes(
+            ui,
+            offer.notes.iter().chain(&self.updates_ui.history),
+            height,
+        );
         let progress = match &stage {
             Stage::Downloading(part) => Some((*part, "Téléchargement…")),
             Stage::Installing => Some((1.0, "Installation…")),
@@ -169,7 +174,7 @@ impl App {
             ui.add(bar);
         } else if let Stage::Failed(reason) = &stage {
             warning(ui, &format!("Mise à jour impossible : {reason}"));
-        } else if self.replay_on && cfg!(windows) {
+        } else if !self.status.buffered.is_zero() {
             hint(
                 ui,
                 "Memento se ferme et se rouvre tout seul. Le tampon en cours sera perdu.",
@@ -215,8 +220,7 @@ impl App {
             } else if button(ui, None, "Chercher une mise à jour").clicked() {
                 self.updater.check();
             }
-            if button(ui, None, "Nouveautés de cette version").clicked() {
-                self.updates_ui.news = update::current_news();
+            if button(ui, None, "Notes de version").clicked() {
                 self.updates_ui.window = Some(Window::News);
             }
         });
@@ -243,22 +247,22 @@ fn title(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).font(theme::display(20.0)));
 }
 
-fn notes(ui: &mut Ui, notes: &[Note], height: f32) {
+fn notes<'a>(ui: &mut Ui, notes: impl IntoIterator<Item = &'a Note>, height: f32) {
     ScrollArea::vertical()
         .max_height(height)
         .auto_shrink([false, true])
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
-            for note in notes {
-                if notes.len() > 1 {
-                    ui.add_space(4.0);
-                    let version = format!("Version {}", note.version);
-                    ui.label(
-                        RichText::new(version)
-                            .font(theme::display(15.0))
-                            .color(accent()),
-                    );
-                }
+            for (index, note) in notes.into_iter().enumerate() {
+                ui.add_space(if index == 0 { 4.0 } else { 14.0 });
+                let installed = note.version == VERSION;
+                let mark = if installed { " · installée" } else { "" };
+                let version = format!("Version {}{mark}", note.version);
+                ui.label(
+                    RichText::new(version)
+                        .font(theme::display(15.0))
+                        .color(accent()),
+                );
                 note.text.lines().for_each(|line| markdown(ui, line));
             }
         });

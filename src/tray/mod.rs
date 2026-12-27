@@ -18,6 +18,15 @@ pub(crate) enum Request {
     Quit,
 }
 
+/// Ce que fait le tampon, dit par l'icône et son menu.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Buffer {
+    #[default]
+    Paused,
+    Waiting,
+    Active,
+}
+
 /// Image RGBA carrée, non prémultipliée.
 pub(crate) struct Image {
     pub rgba: Vec<u8>,

@@ -30,11 +30,11 @@ use eframe::egui::{
 use eframe::{egui_wgpu, wgpu};
 
 use crate::audio::{self, MixPlan, Mixer, Snapshot};
-use crate::capture::{self, Event, MonitorInfo, Replay, Status, WindowInfo};
+use crate::capture::{self, Event, MonitorInfo, Replay, State, Status, WindowInfo};
 use crate::config::{Appearance, CaptureConfig, ChannelId, Config, Page};
 use crate::hotkey::{Action, Bindings, HotkeyListener};
 use crate::library::{Clip, Library, Reply};
-use crate::tray::{self, Request, Tray};
+use crate::tray::{self, Buffer, Request, Tray};
 use crate::update::{self, Updater};
 use crate::{autostart, logo, overlay, system, window};
 use theme::{icons, *};
@@ -474,7 +474,12 @@ impl App {
                     self.notify_error(format!("Clip perdu : {reason}"));
                 }
                 Event::NothingToSave => {
-                    self.notify_error("Rien à garder : le tampon est en pause ou vide".into());
+                    let reason = if self.status.state == State::Waiting {
+                        "Rien à garder : le tampon attend un jeu"
+                    } else {
+                        "Rien à garder : le tampon est en pause ou vide"
+                    };
+                    self.notify_error(reason.into());
                 }
             }
         }
@@ -795,7 +800,12 @@ impl App {
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
         }
         if let Some(tray) = &self.tray {
-            tray.update(self.config.close_to_tray, self.replay_on);
+            let buffer = match self.status.state {
+                _ if !self.replay_on => Buffer::Paused,
+                State::Waiting => Buffer::Waiting,
+                _ => Buffer::Active,
+            };
+            tray.update(self.config.close_to_tray, buffer);
         }
     }
 

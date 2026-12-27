@@ -11,7 +11,8 @@ use windows::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
 };
 use windows::Win32::System::Com::{
-    COINIT, COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
+    COINIT, COINIT_MULTITHREADED, CoIncrementMTAUsage, CoInitializeEx, CoTaskMemFree,
+    CoUninitialize,
 };
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::System::Threading::{
@@ -61,12 +62,23 @@ pub struct MediaSession {
 
 impl MediaSession {
     pub fn start() -> Result<Self> {
+        keep_modules_loaded();
         let com = ComGuard::new(COINIT_MULTITHREADED)?;
         Ok(Self {
             _media: MediaFoundation::start()?,
             _com: com,
         })
     }
+}
+
+/// Quand son dernier thread COM se termine, Windows décharge les modules de capture, même si
+/// leurs propres threads n'ont pas fini : le programme tomberait. COM reste donc ouvert.
+fn keep_modules_loaded() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        // SAFETY: sans condition d'appel ; jamais rendu, pour durer autant que le programme.
+        let _ = unsafe { CoIncrementMTAUsage() };
+    });
 }
 
 struct MediaFoundation;

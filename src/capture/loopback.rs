@@ -275,6 +275,8 @@ mod tests {
             failure: Default::default(),
             audio_warnings: Default::default(),
             subject: Default::default(),
+            game: Default::default(),
+            game_over: Default::default(),
             roster: Roster::default(),
         });
         // Un fort boost garde le souffle du micro au-dessus du seuil de silence.

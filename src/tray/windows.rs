@@ -10,6 +10,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::JoinHandle;
 
 use anyhow::{Context, Result, ensure};
+use parking_lot::Mutex;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject, HGDIOBJ};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -20,7 +21,7 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
-use super::{Image, Request};
+use super::{Buffer, Image, Request};
 
 /// Clic sur l'icône, relayé par Windows.
 const MSG_ICON: u32 = WM_APP + 1;
@@ -39,7 +40,7 @@ const KEY_SELECT: u32 = NIN_SELECT | 1;
 #[derive(Default)]
 struct Shared {
     visible: AtomicBool,
-    buffer_on: AtomicBool,
+    buffer: Mutex<Buffer>,
 }
 
 pub(crate) struct Tray {
@@ -84,10 +85,10 @@ impl Tray {
     }
 
     /// Montre ou retire l'icône, et dit ce que fait le tampon.
-    pub fn update(&self, visible: bool, buffer_on: bool) {
+    pub fn update(&self, visible: bool, buffer: Buffer) {
         let shown = self.shared.visible.swap(visible, Ordering::Relaxed);
-        let was_on = self.shared.buffer_on.swap(buffer_on, Ordering::Relaxed);
-        if (shown, was_on) != (visible, buffer_on) {
+        let was = std::mem::replace(&mut *self.shared.buffer.lock(), buffer);
+        if (shown, was) != (visible, buffer) {
             self.post(MSG_REFRESH);
         }
     }
@@ -256,10 +257,10 @@ impl Worker {
             ..Default::default()
         };
         data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
-        let tip = if self.shared.buffer_on.load(Ordering::Relaxed) {
-            "Memento · tampon actif"
-        } else {
-            "Memento · tampon en pause"
+        let tip = match *self.shared.buffer.lock() {
+            Buffer::Paused => "Memento · tampon en pause",
+            Buffer::Waiting => "Memento · en attente d'un jeu",
+            Buffer::Active => "Memento · tampon actif",
         };
         for (slot, unit) in data.szTip.iter_mut().zip(tip.encode_utf16()) {
             *slot = unit;
@@ -291,10 +292,9 @@ impl Worker {
     }
 
     fn menu(&self, anchor: WPARAM) {
-        let buffer = if self.shared.buffer_on.load(Ordering::Relaxed) {
-            w!("Mettre le tampon en pause")
-        } else {
-            w!("Activer le tampon")
+        let buffer = match *self.shared.buffer.lock() {
+            Buffer::Paused => w!("Activer le tampon"),
+            Buffer::Waiting | Buffer::Active => w!("Mettre le tampon en pause"),
         };
         let entries = [
             (Request::Open, w!("Ouvrir Memento")),

@@ -35,7 +35,7 @@ use std::thread::JoinHandle;
 use anyhow::{Context, Result};
 use parking_lot::Mutex;
 
-pub use classify::{classify, is_probably_game};
+pub use classify::{classify, is_installed_game, is_probably_game};
 #[cfg(windows)]
 pub(crate) use guard::run as run_guard;
 #[cfg(target_os = "linux")]
