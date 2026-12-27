@@ -90,6 +90,13 @@ impl App {
                     };
                     choice(ui, source, label);
                 }
+                if self.monitors.iter().any(|m| m.is_chooser()) {
+                    hint(
+                        ui,
+                        "Votre bureau ne montre à Memento que les jeux qui passent par XWayland, \
+                         comme ceux de Proton. Pour un autre, le choisir ici.",
+                    );
+                }
                 caption(ui, "Fenêtres");
                 // La fenêtre choisie reste proposée quand elle est fermée : le tampon l'attend.
                 if let Source::Window { exe, title } = current
@@ -294,6 +301,13 @@ impl App {
                  les vidéos. Un jeu en plein écran exclusif la masque : préférer le plein écran \
                  fenêtré.",
             );
+            if cfg!(target_os = "linux") {
+                hint(
+                    ui,
+                    "Sous Linux, aucune annonce ne se montre tant qu'un écran entier est filmé : \
+                     elle serait dans la vidéo.",
+                );
+            }
         });
         if change {
             let ctx = ui.ctx().clone();

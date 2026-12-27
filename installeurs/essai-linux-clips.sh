@@ -1,8 +1,8 @@
 #!/bin/bash
 # Essaie sous Linux l'enregistrement, le lecteur, les raccourcis et les annonces. Écrans, serveurs
 # de son et bus sont à part : ceux du bureau ne sont ni filmés, ni écoutés, ni modifiés. Demande
-# xvfb, xdg-desktop-portal, gstreamer1.0-tools, gstreamer1.0-pipewire et ce que demande
-# essai-linux-son.sh. Avec un nom d'essai, ne lance que celui-là.
+# xvfb, xdg-desktop-portal, pw-dump et ce que demande essai-linux-son.sh. Avec un nom d'essai, ne
+# lance que celui-là.
 set -eu
 
 here=$(dirname "$(realpath "$0")")
@@ -39,9 +39,8 @@ trial() {
             ;;
         partage)
             for number in 1 2; do
-                gst-launch-1.0 videotestsrc is-live=true pattern=red ! \
-                    video/x-raw,format=BGRx,width=1280,height=720,framerate=60/1 ! \
-                    pipewiresink mode=provide stream-properties="p,media.class=Video/Source,node.name=essai-ecran$number" &
+                MEMENTO_TEST_NAME="essai-ecran$number" "$program" --ignored --exact \
+                    capture::video::linux::pipewire::tests::a_fake_screen &
             done
             for _ in $(seq 50); do
                 MEMENTO_TEST_NODES=$(pw-dump | python3 -c '
@@ -53,17 +52,6 @@ print(*[id for id, name in names.items() if name.startswith("essai-ecran")])')
                 sleep 0.2
             done
             export MEMENTO_TEST_NODES
-            # Ce qui était relié à quoi, pour comprendre un échec.
-            (sleep 6 && pw-dump > "$MEMENTO_DATA_DIR/pipewire.json" && python3 - "$MEMENTO_DATA_DIR/pipewire.json" << 'PY'
-import json, sys
-for o in json.load(open(sys.argv[1])):
-    kind, info = o["type"].split(":")[-1], o.get("info") or {}
-    if kind in ("Node", "Link", "Client"):
-        props = info.get("props") or {}
-        keep = {k: v for k, v in props.items() if k.startswith(("node.", "media.", "link.", "target", "pipewire.access", "application.name"))}
-        print(o["id"], kind, info.get("state"), info.get("error"), keep, info.get("format"))
-PY
-            ) &
             with_portal capture::tests::a_shared_screen_is_recorded
             ;;
         raccourcis-wayland)

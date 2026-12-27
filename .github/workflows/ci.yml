@@ -96,7 +96,7 @@ jobs:
       - name: Essai des clips Linux
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get install -qy --no-install-recommends gstreamer1.0-pipewire gstreamer1.0-plugins-base gstreamer1.0-tools pipewire-bin xauth xdg-desktop-portal xvfb
+          sudo apt-get install -qy --no-install-recommends pipewire-bin xauth xdg-desktop-portal xvfb
           bash installeurs/essai-linux-clips.sh
 
       - name: Programme

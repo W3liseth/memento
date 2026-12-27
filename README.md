@@ -24,15 +24,16 @@ La recherche automatique se coupe dans Réglages > Version. Les notes de toutes 
 
 ## Systèmes
 
-Memento compile pour Windows, macOS et Linux. **Le mixage existe sur les trois ; l'enregistrement et le lecteur n'existent pour l'instant que sous Windows** (10 2004 ou plus récent). Ailleurs, l'interface s'ouvre et le dit là où il manque quelque chose. La suite de ce document décrit la version Windows ; ce qui change ailleurs est dans [Mixage sous macOS](#mixage-sous-macos) et [Mixage sous Linux](#mixage-sous-linux).
+Le mixage, l'enregistrement et le lecteur existent sous Windows (10 2004 ou plus récent), macOS et Linux. La suite de ce document décrit la version Windows ; ce qui change ailleurs est dans [Mixage sous macOS](#mixage-sous-macos), [Mixage sous Linux](#mixage-sous-linux), [Clips sous macOS](#clips-sous-macos) et [Clips sous Linux](#clips-sous-linux).
 
 | | Windows | macOS | Linux |
 | --- | --- | --- | --- |
 | Mixage et effets | oui | macOS 14.2 ou plus récent | avec PipeWire ou PulseAudio |
-| Micro Studio | oui | oui, sans les clips | oui, sans les clips |
-| Tampon, clips, raccourcis globaux | oui | non | non |
-| Lecteur et éditeur | oui | non : un clip s'ouvre dans le lecteur du bureau | non : idem |
-| Liste des clips : recherche, favoris, renommage, corbeille, copie | oui | oui, sans vignettes | oui, sans vignettes |
+| Micro Studio | oui | oui | oui |
+| Tampon et clips | oui | macOS 12.3 ou plus récent ; son des applications : 14.2 | X11, ou Wayland avec le partage d'écran du bureau |
+| Raccourcis globaux | oui | oui | X11, ou Wayland si le bureau les propose |
+| Annonce par-dessus le jeu | oui | oui | oui, sauf quand un écran entier est filmé |
+| Lecteur, éditeur et liste des clips | oui | oui | oui |
 | Couleurs de l'interface | oui | oui | oui |
 | Barre de titre intégrée, transparence, zone de notification, démarrage automatique | oui | non | non |
 | Place de la fenêtre retrouvée | écran, position et taille | taille | taille |
@@ -135,6 +136,22 @@ La qualité fixe le débit vidéo, donc la netteté et le poids. En 1440p à 60 
 
 Une annonce s'affiche par-dessus le jeu quand le tampon démarre et quand un clip est enregistré. Elle est exclue des captures d'écran de Windows, donc absente des vidéos. Elle ne peut pas s'afficher sur un jeu en plein écran exclusif : utiliser le mode fenêtré sans bordure.
 
+### Clips sous macOS
+
+- **Autorisations** : macOS demande d'autoriser l'enregistrement de l'écran au premier démarrage du tampon, puis le micro s'il est enregistré. Elles se changent dans Réglages Système > Confidentialité et sécurité. Rouvrir Memento après avoir accordé celle de l'écran. macOS peut redemander de temps en temps s'il faut continuer.
+- La puce vidéo du Mac encode ; à défaut, le processeur.
+- Une application en plein écran n'est prise pour un jeu que si elle se dit jeu, ou si elle ne dit pas ce qu'elle est. Pour les autres, la ranger dans le canal Game.
+- Le bouton d'arrêt que macOS affiche dans la barre des menus arrête le tampon. Le relancer depuis Memento.
+- Sur un clavier de portable, F9 demande la touche `fn`, sauf réglage contraire de macOS.
+
+### Clips sous Linux
+
+- **X11** : jeux, fenêtres et écrans se choisissent dans Memento, sans autorisation.
+- **Wayland** : Memento voit seul les jeux qui passent par XWayland, dont ceux de Proton. Pour le reste, « Choisir un écran ou une fenêtre… » ouvre le choix du bureau, par `xdg-desktop-portal` et PipeWire. L'accord est gardé pour les fois suivantes.
+- **Raccourcis** : sous Wayland, c'est le bureau qui les donne, et il peut en choisir d'autres. S'il ne sait pas le faire, ils n'agissent que sur les fenêtres de XWayland.
+- La carte graphique encode avec VA-API ; à défaut, le processeur, qui peut ne pas suivre à 60 i/s en haute résolution.
+- Aucune annonce ne se montre tant qu'un écran entier est filmé : Linux ne sait pas l'exclure de l'image.
+
 ## Lecteur et éditeur
 
 Cliquer sur un clip l'ouvre dans Memento.
@@ -187,20 +204,21 @@ Memento se rouvre là où il était : même écran, même taille, agrandi ou non
 | Contenu | Windows | macOS | Linux |
 | --- | --- | --- | --- |
 | Réglages (`config.json`) | `%APPDATA%\Memento` | `~/Library/Application Support/Memento` | `~/.config/memento` |
-| Tampon en cours (effacé à l'arrêt) | `%LOCALAPPDATA%\Memento\buffer` | | |
-| Clips | `Vidéos\Memento\<Jeu>` | `~/Movies/Memento` | `Vidéos/Memento` |
+| Tampon en cours (effacé à l'arrêt) | `%LOCALAPPDATA%\Memento\buffer` | `~/Library/Caches/Memento/buffer` | `~/.cache/memento/buffer` |
+| Clips | `Vidéos\Memento\<Jeu>` | `~/Movies/Memento/<Jeu>` | `Vidéos/Memento/<Jeu>` |
 
 `MEMENTO_DATA_DIR` redirige le tout vers un dossier de test, et `MEMENTO_UPDATE_URL` la recherche des mises à jour vers un autre serveur.
 
 ## Code
 
-Ce qui dépend du système est dans des fichiers `windows.rs` et `unix.rs` (macOS et Linux), choisis à la compilation. Le mixage de macOS est dans `src/audio/macos`, celui de Linux dans `src/audio/linux`.
+Ce qui dépend du système est dans des fichiers `windows`, `macos`, `linux` et `unix` (macOS et Linux), choisis à la compilation.
 
 | Module | Rôle |
 | --- | --- |
 | `audio` | Sessions WASAPI, prises Core Audio ou serveur de son de Linux, volumes, routage par application, traitement du son |
 | `effects` | Réglages des effets et préréglages |
-| `capture` | Windows Graphics Capture, encodage H.264 matériel, tampon sur disque, export MP4 |
+| `capture` | Capture (Windows Graphics Capture, ScreenCaptureKit, X11 ou portail), encodage H.264, tampon sur disque, export MP4 |
+| `hotkey` | Raccourcis clavier globaux |
 | `media` | Lecture et écriture MP4, AAC, lecteur, coupe |
 | `overlay` | Annonce par-dessus le jeu |
 | `tray` | Icône de la zone de notification, rappel de la fenêtre |
@@ -216,4 +234,10 @@ Ce qui dépend du système est dans des fichiers `windows.rs` et `unix.rs` (macO
 cargo test
 ```
 
-Onze tests sont ignorés par défaut : ils ouvrent le micro, sollicitent la carte graphique, modifient le routage audio, écrivent 5 Go, filment un écran, ou ont besoin d'un clip (`MEMENTO_TEST_CLIP`, et `MEMENTO_TEST_OUT` pour les fichiers produits) ou d'un fichier de mise à jour (`MEMENTO_TEST_PACKAGE`).
+Plusieurs tests sont ignorés par défaut : ils ouvrent le micro, sollicitent la carte graphique, modifient le routage audio, écrivent 5 Go, filment un écran, ou ont besoin d'un clip (`MEMENTO_TEST_CLIP`, et `MEMENTO_TEST_OUT` pour les fichiers produits) ou d'un fichier de mise à jour (`MEMENTO_TEST_PACKAGE`).
+
+Les scripts `installeurs/essai-*` font tourner ces tests chez GitHub, avec des écrans et des sorties audio à part.
+
+## Bibliothèques tierces
+
+La version Linux contient les codecs FDK AAC de Fraunhofer et OpenH264, dont les licences sont dans `installeurs/licences-linux.txt` et installées avec Memento. Windows et macOS utilisent les leurs.

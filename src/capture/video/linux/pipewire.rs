@@ -631,4 +631,159 @@ mod tests {
             [(MEDIA_TYPE, VIDEO), (MEDIA_SUBTYPE, RAW)]
         );
     }
+
+    const SCREEN: (u32, u32) = (1280, 720);
+
+    /// Dit à PipeWire la mémoire qu'il faut pour une image de `a_fake_screen`.
+    unsafe extern "C" fn reserve(data: *mut c_void, id: u32, param: *const c_void) {
+        if id != PARAM_FORMAT || param.is_null() {
+            return;
+        }
+        const BLOCKS: u32 = 2;
+        const SIZE: u32 = 3;
+        const STRIDE: u32 = 4;
+        let stride = SCREEN.0 as i32 * 4;
+        let kinds = 1 << DATA_MEMORY_FILE;
+        let buffers = pod::object(
+            OBJECT_BUFFERS,
+            PARAM_BUFFERS,
+            &[
+                (
+                    BUFFERS_COUNT,
+                    Choice::Range([Value::Int(4), Value::Int(2), Value::Int(16)]),
+                ),
+                (BLOCKS, Choice::One(Value::Int(1))),
+                (SIZE, Choice::One(Value::Int(stride * SCREEN.1 as i32))),
+                (STRIDE, Choice::One(Value::Int(stride))),
+                (BUFFERS_DATA_TYPE, Choice::Flags(kinds)),
+            ],
+        );
+        let mut params = [buffers.as_ptr().cast::<c_void>()];
+        // SAFETY: `data` est le Shared de `a_fake_screen`, sous le verrou de la boucle.
+        unsafe {
+            let shared = &*data.cast::<Shared>();
+            (shared.calls.pw_stream_update_params)(shared.stream, params.as_mut_ptr(), 1);
+        }
+    }
+
+    unsafe extern "C" fn paint(data: *mut c_void) {
+        // SAFETY: `data` est le Shared de `a_fake_screen`, sous le verrou de la boucle ; l'image
+        // est à nous jusqu'à ce qu'on la rende, et a la taille demandée par `reserve`.
+        unsafe {
+            let shared = &*data.cast::<Shared>();
+            let buffer = (shared.calls.pw_stream_dequeue_buffer)(shared.stream);
+            let Some(buffer) = NonNull::new(buffer) else {
+                return;
+            };
+            let inside = &*(*buffer.as_ref().content).datas;
+            if !inside.data.is_null() {
+                let length = SCREEN.0 as usize * SCREEN.1 as usize * 4;
+                let pixels = std::slice::from_raw_parts_mut(inside.data.cast::<u8>(), length);
+                for pixel in pixels.as_chunks_mut().0 {
+                    *pixel = [0, 0, 255, 0];
+                }
+                *inside.chunk = Chunk {
+                    offset: 0,
+                    size: length as u32,
+                    stride: SCREEN.0 as i32 * 4,
+                    flags: 0,
+                };
+            }
+            (shared.calls.pw_stream_queue_buffer)(shared.stream, buffer.as_ptr());
+        }
+    }
+
+    /// Écran tout rouge, à la place de celui qu'un bureau partagerait. Les vieilles versions de
+    /// GStreamer n'arrivent pas à en offrir un.
+    #[test]
+    #[ignore = "lancé par installeurs/essai-linux-clips.sh, avec MEMENTO_TEST_NAME"]
+    fn a_fake_screen() {
+        type Connect = unsafe extern "C" fn(*mut Opaque, *mut Opaque, usize) -> *mut Opaque;
+        type Trigger = unsafe extern "C" fn(*mut Opaque) -> c_int;
+        const DIRECTION_OUTPUT: c_int = 1;
+        const DRIVER: c_int = 1 << 3;
+        let name = std::env::var("MEMENTO_TEST_NAME").expect("MEMENTO_TEST_NAME");
+        let about = format!("{{ media.class = Video/Source, node.name = {name} }}");
+        let about = std::ffi::CString::new(about).expect("nom");
+        let calls = Calls::load().expect("PipeWire");
+        // SAFETY: mêmes appels que `Stream::open`, dans l'autre sens. Tout reste en vie jusqu'à
+        // la fin du programme.
+        unsafe {
+            let connect: Connect = *calls._library.get(b"pw_context_connect").expect("PipeWire");
+            let trigger: Trigger = *calls
+                ._library
+                .get(b"pw_stream_trigger_process")
+                .expect("PipeWire");
+            (calls.pw_init)(null_mut(), null_mut());
+            let main = (calls.pw_thread_loop_new)(c"ecran".as_ptr(), null());
+            let context =
+                (calls.pw_context_new)((calls.pw_thread_loop_get_loop)(main), null_mut(), 0);
+            let core = connect(context, null_mut(), 0);
+            assert!(!core.is_null(), "PipeWire refuse la connexion");
+            let about = (calls.pw_properties_new_string)(about.as_ptr());
+            let stream = (calls.pw_stream_new)(core, c"Essai".as_ptr(), about);
+            let shared = Box::leak(Box::new(Shared {
+                calls,
+                stream,
+                format: None,
+                newest: None,
+                failure: None,
+            }));
+            let events = Box::leak(Box::new(StreamEvents {
+                version: 2,
+                destroy: None,
+                state_changed: None,
+                control_info: None,
+                io_changed: None,
+                param_changed: Some(reserve),
+                add_buffer: None,
+                remove_buffer: None,
+                process: Some(paint),
+                drained: None,
+                command: None,
+                trigger_done: None,
+            }));
+            let hook = Box::leak(Box::new(Hook {
+                links: [null_mut(); 2],
+                funcs: null(),
+                data: null_mut(),
+                removed: null_mut(),
+                private: null_mut(),
+            }));
+            let data: *mut Shared = shared;
+            (shared.calls.pw_stream_add_listener)(stream, hook, events, data.cast());
+            let format = pod::object(
+                OBJECT_FORMAT,
+                PARAM_ENUM_FORMAT,
+                &[
+                    (MEDIA_TYPE, Choice::One(VIDEO)),
+                    (MEDIA_SUBTYPE, Choice::One(RAW)),
+                    (VIDEO_FORMAT, Choice::One(Value::Id(BGRX))),
+                    (
+                        VIDEO_SIZE,
+                        Choice::One(Value::Rectangle(SCREEN.0, SCREEN.1)),
+                    ),
+                    (VIDEO_FRAMERATE, Choice::One(Value::Fraction(60, 1))),
+                ],
+            );
+            let mut params = [format.as_ptr().cast::<c_void>()];
+            let connected = (shared.calls.pw_stream_connect)(
+                stream,
+                DIRECTION_OUTPUT,
+                u32::MAX,
+                DRIVER | MAP_BUFFERS,
+                params.as_mut_ptr(),
+                1,
+            );
+            assert!(connected >= 0, "PipeWire refuse la vidéo ({connected})");
+            assert!((shared.calls.pw_thread_loop_start)(main) >= 0);
+            // Ne survit pas à un essai interrompu.
+            for _ in 0..90 * 60 {
+                (shared.calls.pw_thread_loop_lock)(main);
+                trigger(stream);
+                (shared.calls.pw_thread_loop_unlock)(main);
+                std::thread::sleep(std::time::Duration::from_millis(16));
+            }
+        }
+    }
 }

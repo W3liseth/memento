@@ -339,6 +339,15 @@ mod tests {
         }
     }
 
+    /// Pour l'essai du vrai programme, par `installeurs/essai-macos.sh`.
+    #[test]
+    #[ignore = "appuie sur Ctrl + F9"]
+    fn the_clip_shortcut_is_pressed() {
+        press(101, objc2_core_graphics::CGEventFlags::MaskControl);
+        // L'appui part après le retour de l'appel.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+
     #[test]
     #[ignore = "appuie sur des touches ; demande le premier fil"]
     fn shortcuts_work_whatever_has_the_keyboard() {

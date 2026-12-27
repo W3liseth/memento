@@ -25,7 +25,7 @@ refresh() {
 }
 
 if [ "${1:-}" = --desinstaller ]; then
-    rm -f "$folder/memento" "$folder/memento.nouveau" "$entry" "$icon"
+    rm -f "$folder/memento" "$folder/memento.nouveau" "$folder/licences.txt" "$entry" "$icon"
     rmdir "$folder" 2>/dev/null || true
     if [ "$(readlink "$command" || true)" = "$folder/memento" ]; then
         rm -f "$command"
@@ -44,6 +44,7 @@ tail -n "+$start" "$0" | tar -xzf - -C "$work"
 # Un renommage laisse finir un Memento encore ouvert.
 mv -f "$work/memento" "$folder/memento"
 mv -f "$work/memento.png" "$icon"
+mv -f "$work/licences.txt" "$folder/licences.txt"
 if [ ! -e "$command" ] || [ -L "$command" ]; then
     ln -sfn "$folder/memento" "$command"
 fi
