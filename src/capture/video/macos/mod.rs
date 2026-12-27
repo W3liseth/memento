@@ -105,7 +105,7 @@ impl Grabber {
 
     /// Dernière image arrivée. Aucune tant que rien ne bouge.
     pub fn latest(&mut self, _studio: &Studio) -> Result<Option<Frame>> {
-        self.camera.as_ref().map_or(Ok(None), Camera::latest)
+        self.camera.as_mut().map_or(Ok(None), Camera::latest)
     }
 }
 

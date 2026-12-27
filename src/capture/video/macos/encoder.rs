@@ -293,3 +293,65 @@ fn headers(sample: &CMSampleBuffer) -> Result<Vec<u8>> {
     }
     Ok(out)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    /// Dit à quelle vitesse ce Mac encode, en 1080p.
+    #[test]
+    #[ignore = "mesure l'encodeur de cette machine"]
+    fn every_picture_comes_back_in_order() {
+        const PICTURES: i64 = 240;
+        let format = VideoFormat {
+            width: 1920,
+            height: 1080,
+            fps: 60,
+            bitrate: 20_000_000,
+        };
+        let mut image = ptr::null_mut();
+        // SAFETY: pointeur valide ; l'image rendue est à libérer.
+        let image = unsafe {
+            let status = CVPixelBufferCreate(
+                None,
+                1920,
+                1080,
+                kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                None,
+                NonNull::from(&mut image),
+            );
+            assert_eq!(status, 0);
+            CFRetained::from_raw(NonNull::new(image).expect("image"))
+        };
+        let mut encoder = Encoder::open(&format).expect("encodeur");
+        let step = TICKS_PER_SECOND / 60;
+        let mut times = Vec::new();
+        let mut slowest = Duration::ZERO;
+        let start = Instant::now();
+        for at in 0..PICTURES {
+            let asked = Instant::now();
+            while !encoder.is_ready() {
+                assert!(asked.elapsed() < Duration::from_secs(5), "encodeur bloqué");
+                std::thread::sleep(Duration::from_micros(200));
+                let mut sink = |frame: Encoded<'_>| {
+                    times.push(frame.time);
+                    Ok(())
+                };
+                encoder.pump(&mut sink).expect("encodage");
+            }
+            slowest = slowest.max(asked.elapsed());
+            encoder.submit(&image, at * step, step).expect("image");
+        }
+        let speed = PICTURES as f64 / start.elapsed().as_secs_f64();
+        println!("{} : {speed:.0} i/s, au pire {slowest:?}", encoder.name);
+        assert!(times.len() as i64 >= PICTURES - QUEUE as i64);
+        assert!(
+            times
+                .iter()
+                .enumerate()
+                .all(|(n, time)| *time == n as i64 * step)
+        );
+    }
+}

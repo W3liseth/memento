@@ -1064,6 +1064,16 @@ pub(crate) mod tests {
         let color = &picture.rgba[middle..middle + 4];
         println!("couleur : {color:?}");
         assert!(color[0] > 245 && color[1] < 10 && color[2] < 10);
+        // Moins haute que l'image, elle en tient le milieu.
+        #[cfg(target_os = "macos")]
+        for line in [height / 72, height - 1 - height / 72] {
+            let edge = ((line * width + width / 2) * 4) as usize;
+            let edge = &picture.rgba[edge..edge + 3];
+            assert!(
+                edge.iter().all(|part| *part < 16),
+                "ligne {line} : {edge:?}"
+            );
+        }
     }
 
     /// Les annonces passent devant tout, mais jamais dans une vidéo de l'écran.
@@ -1076,6 +1086,33 @@ pub(crate) mod tests {
         use crate::overlay::{Kind as Mood, Notice, macos_tests::pump, show};
 
         let data = PathBuf::from(std::env::var_os("MEMENTO_DATA_DIR").expect("MEMENTO_DATA_DIR"));
+        // Coin de l'annonce, sans la barre des menus, où l'heure tourne.
+        let corner = |pixels: &[u8], row: usize, height: usize| -> Vec<u8> {
+            let lines = pixels.chunks(row).skip(height / 16).take(height / 8);
+            lines
+                .flat_map(|line| &line[row * 3 / 4..])
+                .copied()
+                .collect()
+        };
+        let apart = |a: &[u8], b: &[u8]| {
+            let pairs = a.iter().zip(b);
+            let apart = pairs.filter(|(a, b)| a.abs_diff(**b) > 24).count();
+            println!("{apart} valeurs différentes sur {}", a.len());
+            apart as f64 / a.len() as f64
+        };
+        let screenshot = |name| {
+            let shot = data.join(name);
+            let taken = Program::new("screencapture").arg("-x").arg(&shot).status();
+            assert!(taken.expect("screencapture").success());
+            let file = BufReader::new(std::fs::File::open(shot).expect("capture d'écran"));
+            let mut decoder = png::Decoder::new(file);
+            decoder.set_transformations(png::Transformations::normalize_to_color8());
+            let mut reader = decoder.read_info().expect("image");
+            let mut pixels = vec![0; reader.output_buffer_size().expect("taille")];
+            let info = reader.next_frame(&mut pixels).expect("image");
+            corner(&pixels, info.line_size, info.height as usize)
+        };
+        let empty = screenshot("sans-annonce.png");
         let mut first = None;
         for noticed in [false, true] {
             let show = || {
@@ -1089,9 +1126,8 @@ pub(crate) mod tests {
             if noticed {
                 show();
                 pump(Duration::from_secs(1));
-                let shot = data.join("annonce.png");
-                let taken = Program::new("screencapture").arg("-x").arg(&shot).status();
-                assert!(taken.expect("screencapture").success());
+                let covered = apart(&empty, &screenshot("annonce.png"));
+                assert!(covered > 0.2, "l'annonce n'est pas à l'écran");
             }
             let config = CaptureConfig {
                 source: Source::Monitor {
@@ -1128,23 +1164,12 @@ pub(crate) mod tests {
             film.seek(2 * system::TICKS_PER_SECOND).expect("image");
             let picture = film.picture((width, height)).expect("image");
             let row = picture.width as usize * 4;
-            // Coin de l'annonce, sans la barre des menus, où l'heure tourne.
-            let corner: Vec<u8> = picture
-                .rgba
-                .chunks(row)
-                .skip(height as usize / 16)
-                .take(height as usize / 8)
-                .flat_map(|line| &line[row * 3 / 4..])
-                .copied()
-                .collect();
+            let corner = corner(&picture.rgba, row, height as usize);
             let Some(first) = &first else {
                 first = Some(corner);
                 continue;
             };
-            let apart = first.iter().zip(&corner);
-            let apart = apart.filter(|(a, b)| a.abs_diff(**b) > 24).count();
-            println!("{apart} valeurs différentes sur {}", corner.len());
-            assert!(apart * 200 < corner.len(), "l'annonce est dans la vidéo");
+            assert!(apart(first, &corner) < 0.005, "l'annonce est dans la vidéo");
         }
     }
 

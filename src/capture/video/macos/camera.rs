@@ -3,6 +3,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use block2::RcBlock;
@@ -10,7 +11,7 @@ use dispatch2::DispatchQueue;
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::ProtocolObject;
 use objc2::{AnyThread, DefinedClass, define_class, msg_send, sel};
-use objc2_core_foundation::{CFDictionary, CFNumber, CFString, CFType};
+use objc2_core_foundation::{CFDictionary, CFNumber, CFString, CFType, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{CGColor, kCGColorBlack, kCGColorSpaceSRGB};
 use objc2_core_media::{CMSampleBuffer, CMTime};
 use objc2_core_video::{
@@ -28,7 +29,8 @@ pub(super) struct Subject {
     filter: Retained<SCContentFilter>,
     /// En pixels.
     pub size: (u32, u32),
-    is_window: bool,
+    /// Fenêtre filmée ; aucune pour un écran.
+    window: Option<isize>,
     /// Les annonces de Memento se verraient dans l'image.
     pub shows_notices: bool,
 }
@@ -55,7 +57,7 @@ impl Subject {
         Ok(Self {
             filter,
             size: sources::window_size(handle).context("cette fenêtre est réduite")?,
-            is_window: true,
+            window: Some(handle),
             shows_notices: false,
         })
     }
@@ -86,7 +88,7 @@ impl Subject {
             Ok(Self {
                 filter,
                 size: sources::monitor_size(handle).context("taille de l'écran inconnue")?,
-                is_window: false,
+                window: None,
                 shows_notices,
             })
         }
@@ -205,6 +207,13 @@ fn is_complete(sample: &CMSampleBuffer) -> bool {
 /// Prise de vue en cours.
 pub(super) struct Camera {
     stream: Retained<SCStream>,
+    settings: Retained<SCStreamConfiguration>,
+    window: Option<isize>,
+    /// Taille de l'image rendue, et celle de la fenêtre qu'elle contient.
+    size: (u32, u32),
+    content: (u32, u32),
+    /// Dernier regard sur la taille de la fenêtre.
+    checked: Instant,
     film: Arc<Film>,
     watcher: Retained<Watcher>,
 }
@@ -219,7 +228,7 @@ impl Camera {
         let film = Arc::new(Film::default());
         let watcher = Watcher::alloc().set_ivars(Eye {
             film: Arc::clone(&film),
-            is_window: subject.is_window,
+            is_window: subject.window.is_some(),
         });
         // SAFETY: réglages présents dès macOS 12.3, sauf un, vérifié ; les objets donnés à la
         // caméra restent en vie avec elle.
@@ -232,6 +241,7 @@ impl Camera {
             if settings.respondsToSelector(sel!(setPreservesAspectRatio:)) {
                 settings.setPreservesAspectRatio(true);
             }
+            settings.setDestinationRect(centered(subject.size, (width, height)));
             settings.setMinimumFrameInterval(CMTime::new(1, fps as i32));
             settings.setPixelFormat(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
             settings.setColorMatrix(kCVImageBufferYCbCrMatrix_ITU_R_709_2);
@@ -258,6 +268,11 @@ impl Camera {
                 .map_err(|e| anyhow!("prise de vue refusée : {}", e.localizedDescription()))?;
             Self {
                 stream,
+                settings,
+                window: subject.window,
+                size: (width, height),
+                content: subject.size,
+                checked: Instant::now(),
                 film,
                 watcher,
             }
@@ -292,12 +307,46 @@ impl Camera {
         self.film.closed.load(Ordering::Acquire)
     }
 
-    pub fn latest(&self) -> Result<Option<Frame>> {
+    /// Garde au milieu une fenêtre qui a changé de forme.
+    fn follow(&mut self) {
+        if self.checked.elapsed() < Duration::from_secs(1) {
+            return;
+        }
+        self.checked = Instant::now();
+        let size = self.window.and_then(sources::window_size);
+        if let Some(size) = size.filter(|size| *size != self.content) {
+            self.content = size;
+            // SAFETY: réglages de cette caméra, que macOS relit pendant l'appel.
+            unsafe {
+                self.settings.setDestinationRect(centered(size, self.size));
+                self.stream
+                    .updateConfiguration_completionHandler(&self.settings, None);
+            }
+        }
+    }
+
+    pub fn latest(&mut self) -> Result<Option<Frame>> {
+        self.follow();
         match self.film.failure.lock().take() {
             Some(failure) => Err(failure),
             None => Ok(self.film.newest.lock().take()),
         }
     }
+}
+
+/// Place, au milieu d'une image, de ce qui n'a pas la même forme qu'elle. macOS le mettrait en haut.
+fn centered(content: (u32, u32), image: (u32, u32)) -> CGRect {
+    let [width, height] = [content.0, content.1].map(f64::from);
+    let [across, down] = [image.0, image.1].map(f64::from);
+    let scale = (across / width).min(down / height);
+    let (width, height) = ((width * scale).round(), (height * scale).round());
+    CGRect::new(
+        CGPoint::new(
+            ((across - width) / 2.0).floor(),
+            ((down - height) / 2.0).floor(),
+        ),
+        CGSize::new(width, height),
+    )
 }
 
 impl Drop for Camera {
@@ -311,5 +360,28 @@ impl Drop for Camera {
         }
         // `watcher` doit vivre jusqu'ici : la caméra ne le retient pas.
         let _ = &self.watcher;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_stays_in_the_middle_of_the_picture() {
+        let place =
+            |x, y, width, height| CGRect::new(CGPoint::new(x, y), CGSize::new(width, height));
+        assert_eq!(
+            centered((1920, 1080), (1280, 720)),
+            place(0.0, 0.0, 1280.0, 720.0)
+        );
+        assert_eq!(
+            centered((1000, 500), (960, 720)),
+            place(0.0, 120.0, 960.0, 480.0)
+        );
+        assert_eq!(
+            centered((500, 1000), (960, 720)),
+            place(300.0, 0.0, 360.0, 720.0)
+        );
     }
 }

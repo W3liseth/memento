@@ -144,8 +144,11 @@ impl Panel {
                 | NSWindowCollectionBehavior::Stationary
                 | NSWindowCollectionBehavior::IgnoresCycle,
         );
-        // Exclue des captures d'écran, et invisible aux clics.
-        window.setSharingType(NSWindowSharingType::None);
+        // Exclue des captures d'écran, et invisible aux clics. Les essais, eux, doivent la voir à
+        // l'écran avant de dire qu'un enregistrement l'écarte.
+        if !cfg!(test) {
+            window.setSharingType(NSWindowSharingType::None);
+        }
         window.setIgnoresMouseEvents(true);
         window.setHidesOnDeactivate(false);
         window.setHasShadow(false);
