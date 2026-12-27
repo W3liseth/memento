@@ -265,8 +265,8 @@ struct Speaker {
 
 impl Speaker {
     /// Retard demandé au serveur, et avance donnée avant le premier son.
-    const TARGET: usize = 1920;
-    const START: usize = 1440;
+    const TARGET: usize = 2400;
+    const START: usize = 1920;
 
     fn open(server: &mut Connection, output: &str, props: Props) -> Result<Self> {
         let reply: CreatePlaybackStreamReply = server
@@ -352,6 +352,7 @@ impl Speaker {
             Verdict::Settle | Verdict::Keep => {}
         }
         self.ready.clear();
+        self.ready.resize(self.cushion.refill(), [0.0; 2]);
         self.drift.run(block, &mut self.ready);
         self.write(server)
     }
@@ -395,6 +396,8 @@ struct Cushion {
     /// Plus bas niveau voulu.
     margin: i64,
     lowest: i64,
+    /// La sortie vient de manquer de son.
+    starved: bool,
     since: Option<Instant>,
 }
 
@@ -409,12 +412,27 @@ impl Cushion {
             requested,
             margin: 8 * Self::MILLISECOND,
             lowest: i64::MAX,
+            starved: false,
             since: None,
         }
     }
 
     fn widen(&mut self) {
         self.margin = (self.margin + 4 * Self::MILLISECOND).min(50 * Self::MILLISECOND);
+        self.starved = true;
+    }
+
+    /// Trames de silence à glisser avant le prochain bloc. Après un manque, reprendre l'avance
+    /// d'un coup allonge un peu ce trou-là, au lieu d'en laisser venir d'autres.
+    fn refill(&mut self) -> usize {
+        if !std::mem::take(&mut self.starved) {
+            return 0;
+        }
+        let level = self.target + self.written - self.requested;
+        let missing = (self.margin - level).clamp(0, self.margin);
+        self.lowest = i64::MAX;
+        self.since = None;
+        missing as usize / FRAME
     }
 
     fn judge(&mut self, now: Instant) -> Verdict {
@@ -473,5 +491,19 @@ mod tests {
         cushion.requested += 180 * MS;
         assert_eq!(cushion.judge(Instant::now()), Verdict::Keep);
         assert_eq!(cushion.lowest, 20 * MS);
+    }
+
+    #[test]
+    fn a_lack_is_made_up_for_at_once() {
+        let mut cushion = Cushion::new(40 * MS, 40 * MS);
+        cushion.written = 2 * MS;
+        assert_eq!(cushion.refill(), 0);
+        cushion.widen();
+        assert_eq!(cushion.refill(), 480);
+        assert_eq!(cushion.refill(), 0);
+        // Assez d'avance malgré le manque : rien à ajouter.
+        cushion.widen();
+        cushion.written = 30 * MS;
+        assert_eq!(cushion.refill(), 0);
     }
 }

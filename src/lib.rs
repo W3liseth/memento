@@ -1,10 +1,10 @@
 //! Memento : mixeur audio par canaux et replay vidéo instantané.
 //!
-//! Tout ce qui parle au système se trouve dans des fichiers `windows.rs` et `unix.rs`, le second
-//! servant à macOS et à Linux. Le mixage, l'enregistrement et le lecteur n'existent encore que
-//! pour Windows : ailleurs, ils répondent par une erreur que l'interface affiche.
+//! Tout ce qui parle au système se trouve dans des fichiers `windows`, `macos`, `linux` et `unix`,
+//! ce dernier servant à macOS et à Linux.
 
-// Le code commun à ces trois moteurs reste compilé et testé partout, même sans rien qui l'appelle.
+// Le code commun est compilé et testé partout, même là où un système se passe de lui : l'icône de
+// la zone de notification, par exemple, n'existe que sous Windows.
 #![cfg_attr(not(windows), allow(dead_code))]
 
 pub mod audio;

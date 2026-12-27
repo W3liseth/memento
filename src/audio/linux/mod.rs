@@ -1225,12 +1225,15 @@ pub(crate) mod tests {
         let own = std::process::id();
         let path = std::env::temp_dir().join(format!("memento-{own}-{binary}.f32"));
         std::fs::write(&path, wave).expect("note");
+        // Le fichier disparaît avec le programme qui le lit.
+        let sound = std::fs::File::open(&path).expect("note");
+        std::fs::remove_file(&path).expect("note");
         let mut player = program("pacat");
         player
             .args(["--playback", "--raw", "--rate=48000", "--channels=2"])
             .args(["--format=float32ne", "--latency-msec=50"])
             .args(output.map(|name| format!("--device={name}")))
-            .arg(path)
+            .stdin(sound)
             .env("PULSE_PROP", format!("application.process.binary={binary}"));
         Running(player.spawn().expect("pacat"))
     }
