@@ -80,23 +80,10 @@ pub(super) fn run(plan: MixPlan, commands: &Receiver<Command>, shared: &Shared) 
                 next_scan = Instant::now() + RESCAN;
             }
             worker.direct_lanes();
-            #[cfg(test)]
-            if SUIVI.swap(false, std::sync::atomic::Ordering::Relaxed) {
-                for (key, slot) in &worker.slots {
-                    println!("  {key:?} {}", slot.lane.describe());
-                    if let Some(old) = &slot.leaving {
-                        println!("    remplace {}", old.describe());
-                    }
-                }
-            }
             worker.publish(shared);
         });
     }
 }
-
-/// Provisoire.
-#[cfg(test)]
-pub(crate) static SUIVI: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Processus qui joue, ou a joué, du son.
 struct Player {
@@ -705,20 +692,6 @@ pub(crate) mod tests {
             })
             .collect();
         crate::media::play_once(&samples).expect("sortie");
-    }
-
-    pub(crate) use super::SUIVI;
-
-    /// Provisoire : appels et crête de BlackHole.
-    pub(crate) fn blackhole() -> String {
-        let object = hal::default_device(INPUT).get().expect("micro");
-        match lane::Meter::open(object) {
-            Ok(meter) => {
-                meter.try_level();
-                format!("{:?}", meter.try_level())
-            }
-            Err(e) => format!("{e:#}"),
-        }
     }
 
     /// BlackHole devient la sortie et le micro par défaut : ce qui en sort y revient.
