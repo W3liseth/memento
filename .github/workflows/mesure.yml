@@ -24,10 +24,16 @@ jobs:
           one() {
             MEMENTO_DATA_DIR=$(mktemp -d); export MEMENTO_DATA_DIR
             perl -e 'alarm shift; exec @ARGV' 90 "$program" --ignored --exact --nocapture capture::tests::a_clip_keeps_the_sound_of_each_channel > sortie.txt 2>&1 || true
-            echo "ESSAI $1 : $(grep 'images par' sortie.txt) $(grep 'saut [0-9]' sortie.txt | sed 's/.*saut//' | tr '\n' ' ') reprises $(grep REPRISE sortie.txt | cut -d' ' -f2 | tr '\n' ' ') $(grep -A1 panicked sortie.txt | tail -1)"
+            echo "ESSAI $1 : $(grep 'images par' sortie.txt) $(grep 'saut [0-9]' sortie.txt | sed 's/.*saut//' | tr '\n' ' ') reprises $(grep REPRISE sortie.txt | cut -d' ' -f2 | tr '\n' ' ') $(grep -A4 panicked sortie.txt | tail -4 | tr '\n' ' ')"
             rm -rf "$MEMENTO_DATA_DIR"
           }
-          for i in 1 2 3; do ESSAI_ARRIVEE=1 one "calme, arrivée"; one "calme, prise"; done
+          state() { ps -axo pid,%cpu,etime,command | grep -i 'coreaudiod\|BlackHole\|afplay\|memento\|tccd' | grep -v grep | cut -c1-150; }
           for i in 1 2 3; do yes > /dev/null & done
-          for i in 1 2 3 4 5 6 7 8 9 10; do ESSAI_ARRIVEE=1 one "chargé, arrivée"; one "chargé, prise"; done
+          for i in 1 2 3 4 5 6 7 8 9 10 11 12; do one "chargé"; done
+          state
           kill $(jobs -p)
+          for i in 1 2 3 4 5; do one "charge retombée"; done
+          state
+          log show --last 3m --predicate 'process == "coreaudiod"' --style compact 2>/dev/null | grep -i "error\|fail\|overload\|timed" | tail -40 | cut -c1-260
+          sudo killall coreaudiod; sleep 4
+          for i in 1 2 3; do one "service audio relancé"; done

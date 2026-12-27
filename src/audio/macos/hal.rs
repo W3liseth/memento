@@ -179,10 +179,6 @@ impl Property {
 /// Dater à l'arrivée ferait passer pour un manque le retard d'une machine occupée.
 pub(super) fn end_of(start: &AudioTimeStamp, frames: usize, rate: f64) -> i64 {
     let now = now_ticks();
-    static OLD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *OLD.get_or_init(|| std::env::var_os("ESSAI_ARRIVEE").is_some()) {
-        return now;
-    }
     if !start.mFlags.contains(AudioTimeStampFlags::HostTimeValid) {
         return now;
     }
