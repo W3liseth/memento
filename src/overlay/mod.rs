@@ -8,6 +8,8 @@
 mod drawing;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(windows)]
 mod windows;
 
@@ -18,6 +20,10 @@ use parking_lot::Mutex;
 
 #[cfg(target_os = "linux")]
 pub(crate) use self::linux::{Screening, show};
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) use self::macos::tests as macos_tests;
+#[cfg(target_os = "macos")]
+pub(crate) use self::macos::{Screening, show};
 #[cfg(all(test, windows))]
 pub(crate) use self::windows::preview;
 #[cfg(windows)]
@@ -75,10 +81,6 @@ static COLORS: Mutex<Colors> = Mutex::new(Colors {
 pub(crate) fn set_colors(colors: Colors) {
     *COLORS.lock() = colors;
 }
-
-/// Rien à annoncer tant que l'enregistrement n'existe pas sur ce système.
-#[cfg(target_os = "macos")]
-pub(crate) fn show(_notice: Notice) {}
 
 /// Fenêtre active, pour les systèmes où un programme ne sait pas de lui-même s'il est devant.
 #[cfg(unix)]

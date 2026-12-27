@@ -25,8 +25,11 @@ use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString};
 use parking_lot::Mutex;
 
 use super::hal::{self, GLOBAL, INPUT, OUTPUT, OWN, Object, Property, check};
+use super::tape::{Press, Tape};
+use crate::audio::Roster;
 use crate::audio::dsp::{self, Frame, Processor};
 use crate::audio::planes::{self, Plane};
+use crate::config::ChannelId;
 use crate::effects::Effects;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,6 +50,8 @@ pub(super) struct Route {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Settings {
+    /// Canal sous lequel enregistrer ce son. Aucun pour le micro, enregistré à part.
+    pub channel: Option<ChannelId>,
     /// Volume propre à l'application, avant les effets.
     pub trim: f32,
     pub effects: Vec<Effects>,
@@ -70,6 +75,7 @@ struct Shared {
     /// `process` n'a pas encore pris les derniers réglages.
     fresh: AtomicBool,
     failure: Mutex<Option<String>>,
+    tape: Tape,
 }
 
 pub(super) struct Lane {
@@ -82,7 +88,7 @@ pub(super) struct Lane {
 impl Lane {
     /// Ouvre le flux sur son propre thread : la première fois, macOS y attend que l'utilisateur
     /// réponde à sa demande d'autorisation.
-    pub fn start(route: Route, settings: Settings) -> Result<Self> {
+    pub fn start(route: Route, settings: Settings, roster: Roster) -> Result<Self> {
         let shared = Arc::new(Shared {
             settings: Mutex::new(settings.clone()),
             ..Shared::default()
@@ -91,7 +97,7 @@ impl Lane {
         let thread = std::thread::Builder::new()
             .name("canal".into())
             .spawn(move || {
-                let result = autoreleasepool(|_| run(&wanted, &inner));
+                let result = autoreleasepool(|_| run(&wanted, &inner, &roster));
                 inner.running.store(false, Ordering::Release);
                 if let Err(e) = result {
                     *inner.failure.lock() = Some(format!("{e:#}"));
@@ -157,19 +163,34 @@ impl Drop for Lane {
     }
 }
 
-fn run(route: &Route, shared: &Arc<Shared>) -> Result<()> {
+fn run(route: &Route, shared: &Arc<Shared>, roster: &Roster) -> Result<()> {
     while !shared.stop.load(Ordering::Relaxed) {
-        serve(route, shared)?;
+        serve(route, shared, roster)?;
     }
     Ok(())
 }
 
 /// Ouvre le flux et le fait tourner jusqu'à l'arrêt demandé, ou jusqu'à ce qu'il soit à rouvrir.
-fn serve(route: &Route, shared: &Arc<Shared>) -> Result<()> {
+fn serve(route: &Route, shared: &Arc<Shared>, roster: &Roster) -> Result<()> {
     /// Sans appel pendant ce temps, le flux est mort : mieux vaut rendre son son à
     /// l'application.
     const DEAD: Duration = Duration::from_secs(3);
     let mut stream = Stream::open(route, shared)?;
+    let mut press = match &route.source {
+        Source::App { process, .. } => {
+            let pid = Property::new(*process, kAudioProcessPropertyPID, GLOBAL).get()?;
+            Some(Press::new(roster.clone(), pid, stream.opened_at)?)
+        }
+        Source::Microphone(_) => None,
+    };
+    // Donne à l'enregistrement ce qui vient d'arriver, et dit s'il y en a un.
+    let mut record = || -> Result<bool> {
+        let channel = shared.settings.lock().channel;
+        match (&mut press, channel) {
+            (Some(press), Some(channel)) => press.run(&shared.tape, channel),
+            _ => Ok(false),
+        }
+    };
     let mut last = (0, Instant::now());
     while !shared.stop.load(Ordering::Relaxed) {
         let wanted = shared.wanted.load(Ordering::Acquire);
@@ -192,12 +213,18 @@ fn serve(route: &Route, shared: &Arc<Shared>) -> Result<()> {
                 5
             };
         }
+        if record()? {
+            pause = pause.min(50);
+        }
         // Un appel Bluetooth, par exemple, change la fréquence du casque.
         if stream.rate() != stream.opened_at {
             break;
         }
         std::thread::park_timeout(Duration::from_millis(pause));
     }
+    // Une sortie débranchée ne répond plus : il n'y a alors rien à arrêter.
+    let _ = stream.switch(false);
+    record()?;
     Ok(())
 }
 
@@ -227,7 +254,7 @@ fn taps() -> Option<&'static Taps> {
     found.as_ref()
 }
 
-pub(super) fn is_supported() -> bool {
+pub(crate) fn is_supported() -> bool {
     taps().is_some()
 }
 
@@ -399,6 +426,7 @@ impl Stream {
                 trim: 0.0,
                 processor: Processor::at(opened_at),
                 block: Vec::with_capacity(8192),
+                kept: Vec::with_capacity(1 << 15),
                 useful,
                 stereo,
                 plays: !matches!(route.source, Source::App { taken: false, .. }),
@@ -548,6 +576,8 @@ struct Context {
     trim: f32,
     processor: Processor,
     block: Vec<Frame>,
+    /// Son qui n'a pas encore pu être donné à l'enregistrement.
+    kept: Vec<Frame>,
     /// Nombre d'entrées de la source : les dernières.
     useful: usize,
     stereo: [usize; 2],
@@ -569,6 +599,7 @@ impl Context {
         if dsp::peak(&self.block) > 0.0 {
             self.shared.heard.store(true, Ordering::Relaxed);
         }
+        let mut late = 0;
         if self.plays {
             // Zéro est réservé par `ramp` à un volume jamais posé.
             let trim = self.settings.trim.max(1e-7);
@@ -577,9 +608,11 @@ impl Context {
             self.processor
                 .run(&mut self.block, effects, self.settings.volume);
             planes::write(outputs, &self.block, self.stereo);
+            late = self.processor.latency();
         } else {
             planes::write(outputs, &[], self.stereo);
         }
+        self.shared.tape.record(&mut self.kept, &self.block, late);
         // Les bits de deux f32 positifs se rangent dans le même ordre que leurs valeurs.
         let peak = dsp::peak(&self.block).to_bits();
         self.shared.peak.fetch_max(peak, Ordering::Relaxed);
@@ -661,6 +694,7 @@ impl Meter {
             trim: 0.0,
             processor: Processor::new(),
             block: Vec::new(),
+            kept: Vec::new(),
             useful: 1,
             stereo: [0, 1],
             plays: false,

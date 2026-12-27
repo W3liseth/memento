@@ -124,6 +124,16 @@ const KEYS: &[Key] = keys! {
     0xDE "'" Quote 0x0027 Some(39);
 };
 
+#[cfg(target_os = "macos")]
+impl Key {
+    /// Lettre ou signe qu'écrit la touche. Un chiffre a sa place, même s'il faut Maj pour
+    /// l'écrire.
+    pub fn letter(&self) -> Option<char> {
+        let letter = self.name.chars().next()?.to_ascii_lowercase();
+        (self.name.len() == 1 && !letter.is_ascii_digit()).then_some(letter)
+    }
+}
+
 #[cfg(target_os = "linux")]
 impl Key {
     /// Nom de son symbole dans la norme XKB, que les portails attendent.

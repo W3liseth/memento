@@ -197,8 +197,8 @@ fn fit(source: (u32, u32), bounds: (u32, u32)) -> (u32, u32) {
     (scaled(source.0), scaled(source.1))
 }
 
-#[cfg(not(target_os = "macos"))]
 /// SPS et PPS de la boîte `avcC`, avec des codes de départ.
+#[cfg(not(target_os = "macos"))]
 fn headers(config: &[u8]) -> Result<Vec<u8>> {
     let broken = "en-tête H.264 incomplet";
     ensure!(
@@ -223,9 +223,8 @@ fn headers(config: &[u8]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-#[cfg(not(target_os = "macos"))]
 /// Remplace les tailles du MP4 par des codes de départ.
-fn to_annex_b(mut data: &[u8], out: &mut Vec<u8>) -> Result<()> {
+pub(crate) fn to_annex_b(mut data: &[u8], out: &mut Vec<u8>) -> Result<()> {
     out.reserve(data.len() + 16);
     while let Some((length, rest)) = data.split_first_chunk::<4>() {
         let length = u32::from_be_bytes(*length) as usize;

@@ -32,6 +32,12 @@ fn select(voices: &[Voice]) -> BTreeMap<u32, ChannelId> {
     voices.iter().map(|v| (v.stream, v.channel)).collect()
 }
 
+/// Le mixeur, qui écoute déjà chaque application, donne tout lui-même.
+#[cfg(target_os = "macos")]
+fn select(_voices: &[Voice]) -> BTreeMap<u32, ChannelId> {
+    BTreeMap::new()
+}
+
 struct Running {
     channel: ChannelId,
     stop: Arc<AtomicBool>,
@@ -47,7 +53,7 @@ impl Running {
 
 /// Suit les applications qui font du son jusqu'à l'arrêt de la session.
 pub(super) fn run(session: &Arc<Session>) {
-    // Le son des canaux à effets ne sort plus des applications mais de Memento, que les prises
+    // Le son des canaux à effets (sous macOS, de tous) ne sort plus des applications mais de Memento, que les prises
     // ordinaires ignorent : le mixeur le donne ici.
     let (sender, processed) = mpsc::sync_channel(256);
     session.roster.listen(Some(sender));

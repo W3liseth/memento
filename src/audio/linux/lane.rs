@@ -17,8 +17,8 @@ use pulseaudio::protocol::{
     PlaybackStreamParams, Prop, Props, RecordStreamParams, SampleFormat, SampleSpec,
 };
 
-use super::ear::Clock;
 use super::pulse::{Connection, Event};
+use crate::audio::clock::Clock;
 use crate::audio::dsp::{self, Drift, Frame, Processor};
 use crate::audio::{Processed, Roster};
 use crate::config::ChannelId;

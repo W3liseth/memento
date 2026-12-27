@@ -6,6 +6,8 @@
 //! de tels réglages : tout y passe par Memento, voir `macos`.
 
 mod classify;
+#[cfg(unix)]
+mod clock;
 pub(crate) mod dsp;
 #[cfg(windows)]
 mod guard;
@@ -36,6 +38,8 @@ use anyhow::{Context, Result};
 use parking_lot::Mutex;
 
 pub use classify::{classify, is_companion, is_installed_game, is_probably_game};
+#[cfg(unix)]
+pub(crate) use clock::Clock;
 #[cfg(windows)]
 pub(crate) use guard::run as run_guard;
 #[cfg(target_os = "linux")]
@@ -43,11 +47,14 @@ use linux as worker;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use linux::tests::note_at;
 #[cfg(target_os = "linux")]
-pub(crate) use linux::{Clock, Ear, Loudspeaker, run_guard};
+pub(crate) use linux::{Ear, Loudspeaker, run_guard};
 #[cfg(target_os = "macos")]
 use macos as worker;
 #[cfg(target_os = "macos")]
-pub(crate) use macos::run_guard;
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) use macos::tests as macos_tests;
+#[cfg(target_os = "macos")]
+pub(crate) use macos::{Identity, Microphone, is_game, is_mixing_supported, run_guard};
 
 use crate::config::{AppRule, Channel, ChannelId, Config, MicrophoneRoute};
 use crate::effects::Effects;
@@ -109,6 +116,7 @@ pub(crate) struct RosterState {
     pub names: Vec<(ChannelId, String)>,
     pub voices: Vec<Voice>,
     /// Processus dont le son passe par les effets de Memento ; sous Linux, numéros de ces sons.
+    /// Vide sous macOS.
     pub lanes: BTreeSet<u32>,
     /// Effets à appliquer au micro enregistré.
     pub microphone: Option<Effects>,
@@ -141,6 +149,12 @@ impl Roster {
 
     pub(crate) fn microphone(&self) -> Option<Effects> {
         self.lock().microphone.clone()
+    }
+
+    /// Un enregistrement est en cours.
+    #[cfg(target_os = "macos")]
+    fn is_listened(&self) -> bool {
+        self.0.listener.lock().is_some()
     }
 
     pub(crate) fn listen(&self, listener: Option<SyncSender<Processed>>) {

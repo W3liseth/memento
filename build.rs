@@ -1,5 +1,5 @@
 //! Donne au programme son nom et son icône dans Windows : Gestionnaire des tâches, Explorateur,
-//! barre des tâches.
+//! barre des tâches. Sous macOS, dit ce dont il peut se passer.
 
 use std::error::Error;
 use std::fs::File;
@@ -11,7 +11,12 @@ mod logo;
 fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rerun-if-changed=src/logo.rs");
-    if std::env::var("CARGO_CFG_TARGET_OS")? != "windows" {
+    let system = std::env::var("CARGO_CFG_TARGET_OS")?;
+    if system == "macos" {
+        // Absent avant macOS 12.3 : le mixage doit s'y ouvrir quand même.
+        println!("cargo::rustc-link-arg=-Wl,-weak_framework,ScreenCaptureKit");
+    }
+    if system != "windows" {
         return Ok(());
     }
     let path = Path::new(&std::env::var("OUT_DIR")?).join("memento.ico");

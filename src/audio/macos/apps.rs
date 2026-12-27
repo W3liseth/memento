@@ -18,7 +18,8 @@ const SYSTEM_SOUNDS: (&str, &str) = ("systemsoundserverd", "sons-systeme");
 
 /// Application à laquelle un processus appartient.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Identity {
+pub(crate) struct Identity {
+    pub pid: u32,
     pub key: String,
     pub name: String,
     pub path: PathBuf,
@@ -26,10 +27,12 @@ pub(super) struct Identity {
 
 impl Identity {
     /// `None` pour Memento et pour un processus déjà fini.
-    pub fn of(process: Object) -> Option<Self> {
-        let pid: i32 = Property::new(process, kAudioProcessPropertyPID, GLOBAL)
-            .get()
-            .ok()?;
+    pub(super) fn of(process: Object) -> Option<Self> {
+        let pid = Property::new(process, kAudioProcessPropertyPID, GLOBAL);
+        Self::of_pid(pid.get().ok()?)
+    }
+
+    pub fn of_pid(pid: i32) -> Option<Self> {
         if pid <= 0 || pid == std::process::id() as i32 {
             return None;
         }
@@ -44,14 +47,17 @@ impl Identity {
             .or_else(owner)
             .unwrap_or_else(|| program.clone());
         let name = path.file_stem()?.to_string_lossy().into_owned();
+        let pid = pid as u32;
         Some(if name == SYSTEM_SOUNDS.0 {
             Self {
+                pid,
                 key: SYSTEM_SOUNDS.1.to_owned(),
                 name: "Sons système".to_owned(),
                 path,
             }
         } else {
             Self {
+                pid,
                 key: name.to_lowercase(),
                 name,
                 path,
@@ -68,9 +74,20 @@ impl Identity {
         self.key == SYSTEM_SOUNDS.1
     }
 
+    /// Une application dit sa catégorie : « public.app-category.action-games », par exemple.
+    pub fn category(&self) -> Option<String> {
+        autoreleasepool(|_| {
+            let bundle =
+                NSBundle::bundleWithPath(&NSString::from_str(&self.path.to_string_lossy()));
+            let key = NSString::from_str("LSApplicationCategoryType");
+            let category = bundle?.objectForInfoDictionaryKey(&key)?;
+            Some(category.downcast::<NSString>().ok()?.to_string())
+        })
+    }
+
     pub fn channel(&self) -> Option<ChannelId> {
-        classify(&self.key, Some(&self.path))
-            .or_else(|| says_game(&self.path).then_some(ChannelId::GAME))
+        let says_game = || is_game(self.category().as_deref()).then_some(ChannelId::GAME);
+        classify(&self.key, Some(&self.path)).or_else(says_game)
     }
 }
 
@@ -128,17 +145,8 @@ fn responsible(pid: i32) -> Option<i32> {
     Some(unsafe { function(pid) }).filter(|owner| *owner > 0 && *owner != pid)
 }
 
-/// Une application dit sa catégorie : « public.app-category.action-games », par exemple.
-fn says_game(path: &Path) -> bool {
-    autoreleasepool(|_| {
-        let path = NSString::from_str(&path.to_string_lossy());
-        let category = NSBundle::bundleWithPath(&path).and_then(|bundle| {
-            bundle.objectForInfoDictionaryKey(&NSString::from_str("LSApplicationCategoryType"))
-        });
-        category
-            .and_then(|c| c.downcast::<NSString>().ok())
-            .is_some_and(|c| c.to_string().ends_with("games"))
-    })
+pub(crate) fn is_game(category: Option<&str>) -> bool {
+    category.is_some_and(|c| c.ends_with("games"))
 }
 
 #[cfg(test)]

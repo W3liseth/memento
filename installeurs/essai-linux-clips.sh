@@ -53,6 +53,17 @@ print(*[id for id, name in names.items() if name.startswith("essai-ecran")])')
                 sleep 0.2
             done
             export MEMENTO_TEST_NODES
+            # Ce qui était relié à quoi, pour comprendre un échec.
+            (sleep 6 && pw-dump > "$MEMENTO_DATA_DIR/pipewire.json" && python3 - "$MEMENTO_DATA_DIR/pipewire.json" << 'PY'
+import json, sys
+for o in json.load(open(sys.argv[1])):
+    kind, info = o["type"].split(":")[-1], o.get("info") or {}
+    if kind in ("Node", "Link", "Client"):
+        props = info.get("props") or {}
+        keep = {k: v for k, v in props.items() if k.startswith(("node.", "media.", "link.", "target", "pipewire.access", "application.name"))}
+        print(o["id"], kind, info.get("state"), info.get("error"), keep, info.get("format"))
+PY
+            ) &
             with_portal capture::tests::a_shared_screen_is_recorded
             ;;
         raccourcis-wayland)

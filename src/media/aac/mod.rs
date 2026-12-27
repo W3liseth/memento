@@ -17,7 +17,7 @@ pub(crate) use self::windows::{Decoder, Encoder, sample_from};
 /// 192 kbit/s, le maximum de l'encodeur de Windows.
 pub(crate) const BITRATE: u32 = 192_000;
 
-#[cfg(all(test, not(target_os = "macos")))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::media::AAC_FRAME;

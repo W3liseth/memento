@@ -594,11 +594,13 @@ impl Supervisor {
     }
 }
 
-/// L'utilisateur a refusé : réessayer lui redemanderait sans fin.
+/// L'utilisateur a refusé, ou arrêté lui-même : réessayer irait contre lui, sans fin.
 fn is_final(reason: &anyhow::Error) -> bool {
     #[cfg(target_os = "linux")]
     return reason.is::<system::portal::Declined>();
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    return reason.is::<video::Stopped>();
+    #[cfg(windows)]
     {
         let _ = reason;
         false
@@ -613,7 +615,7 @@ pub(crate) fn sleep_until(deadline: Instant) {
     }
 }
 
-#[cfg(all(test, not(target_os = "macos")))]
+#[cfg(test)]
 mod tests {
     use std::io::{BufRead, BufReader};
     use std::process::{Child, Command as Program, Stdio};
@@ -636,7 +638,8 @@ mod tests {
             let exe = folder.join("FauxJeu.exe");
             std::fs::copy(std::env::current_exe().expect("programme"), &exe).expect("copie");
             let mut program = Program::new(exe)
-                .args(["--ignored", "--nocapture", "--exact"])
+                // Un seul fil : sous macOS, une fenêtre doit naître sur le premier.
+                .args(["--ignored", "--nocapture", "--exact", "--test-threads=1"])
                 .arg("capture::tests::a_fake_game")
                 .stdout(Stdio::piped())
                 .spawn()
@@ -663,7 +666,7 @@ mod tests {
     }
 
     /// Met une fenêtre au premier plan, sans jamais prendre le focus de l'utilisateur.
-    #[cfg(windows)]
+    #[cfg(not(target_os = "linux"))]
     fn front(window: isize) {
         sources::PRETENDED_FRONT.store(window, Ordering::Relaxed);
     }
@@ -769,6 +772,62 @@ mod tests {
         }
     }
 
+    /// Fenêtre rouge, dont le haut change sans cesse.
+    #[cfg(target_os = "macos")]
+    fn fake_game(end: Instant) {
+        use objc2::{MainThreadMarker, MainThreadOnly};
+        use objc2_app_kit::*;
+        use objc2_foundation::{NSDate, NSDefaultRunLoopMode, NSPoint, NSRect, NSSize, NSString};
+        let main = MainThreadMarker::new().expect("premier fil");
+        let application = NSApplication::sharedApplication(main);
+        application.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+        application.finishLaunching();
+        let place =
+            |x, y, width, height| NSRect::new(NSPoint::new(x, y), NSSize::new(width, height));
+        // SAFETY: `Retained` garde la fenêtre, jamais fermée.
+        let window = unsafe {
+            let window = NSWindow::initWithContentRect_styleMask_backing_defer(
+                NSWindow::alloc(main),
+                place(60.0, 60.0, 1000.0, 640.0),
+                NSWindowStyleMask::Titled,
+                NSBackingStoreType::Buffered,
+                false,
+            );
+            window.setReleasedWhenClosed(false);
+            window
+        };
+        window.setTitle(&NSString::from_str(TITLE));
+        window.setBackgroundColor(Some(&NSColor::redColor()));
+        let band = NSBox::initWithFrame(NSBox::alloc(main), place(0.0, 540.0, 1000.0, 100.0));
+        band.setBoxType(NSBoxType::Custom);
+        band.setBorderWidth(0.0);
+        band.setTitlePosition(NSTitlePosition::NoTitle);
+        window.contentView().expect("contenu").addSubview(&band);
+        window.orderFrontRegardless();
+        println!("\nfenêtre={}", window.windowNumber());
+        let mut hue = 0.0;
+        while Instant::now() < end {
+            objc2::rc::autoreleasepool(|_| {
+                hue = (hue + 0.01) % 1.0;
+                band.setFillColor(&NSColor::colorWithHue_saturation_brightness_alpha(
+                    hue, 1.0, 1.0, 1.0,
+                ));
+                let soon = NSDate::dateWithTimeIntervalSinceNow(0.015);
+                // SAFETY: constante de macOS.
+                let mode = unsafe { NSDefaultRunLoopMode };
+                let event = application.nextEventMatchingMask_untilDate_inMode_dequeue(
+                    NSEventMask::Any,
+                    Some(&soon),
+                    mode,
+                    true,
+                );
+                if let Some(event) = event {
+                    application.sendEvent(&event);
+                }
+            });
+        }
+    }
+
     fn wait_for(what: &str, limit: u64, mut ready: impl FnMut() -> bool) -> Duration {
         let started = Instant::now();
         while !ready() {
@@ -868,12 +927,13 @@ mod tests {
         wait_for("un écran démarre aussitôt", 10, || live().is_some());
     }
 
-    /// Demande aussi le serveur de son préparé par `installeurs/essai-linux-son.sh`.
-    #[cfg(target_os = "linux")]
+    /// Demande aussi le son préparé par `installeurs/essai-linux-son.sh`, ou sous macOS par
+    /// `installeurs/essai-macos-son.sh`.
+    #[cfg(unix)]
     #[test]
-    #[ignore = "demande MEMENTO_DATA_DIR, un serveur X et un serveur de son à part"]
+    #[ignore = "demande MEMENTO_DATA_DIR, un écran et un serveur de son à part"]
     fn a_clip_keeps_the_sound_of_each_channel() {
-        use crate::audio::{MixPlan, Mixer, note_at};
+        use crate::audio::{MixPlan, Mixer};
         use crate::config::{AppRule, ChannelId, Config};
         use crate::media::mp4::{Kind, Movie};
         use crate::media::picture::Film;
@@ -905,11 +965,25 @@ mod tests {
             clips_dir: data.join("sons"),
             ..CaptureConfig::default()
         };
-        let _sounds = [
-            note_at(440.0, 0.3, "jeu-essai", None),
-            note_at(550.0, 0.2, "musique", None),
-            note_at(330.0, 0.1, "voix", Some("salle")),
-        ];
+        #[cfg(target_os = "linux")]
+        let _sounds = {
+            use crate::audio::note_at;
+            [
+                note_at(440.0, 0.3, "jeu-essai", None),
+                note_at(550.0, 0.2, "musique", None),
+                note_at(330.0, 0.1, "voix", Some("salle")),
+            ]
+        };
+        #[cfg(target_os = "macos")]
+        let _sounds = {
+            use crate::audio::macos_tests::{note_at, use_blackhole};
+            use_blackhole();
+            [
+                note_at(440.0, 0.3, "jeu-essai", &data),
+                note_at(550.0, 0.2, "musique", &data),
+                note_at(330.0, 0.1, "voix", &data),
+            ]
+        };
         std::thread::sleep(Duration::from_secs(3));
         let mixer = Mixer::spawn(MixPlan::from_config(&config)).expect("mixeur");
         std::thread::sleep(Duration::from_secs(2));
@@ -958,15 +1032,21 @@ mod tests {
             );
             levels.insert(track.name.clone(), (low, high, slope / steepest));
         }
+        // Sous macOS, le micro est la sortie elle-même : il entend les trois notes à la fois.
+        let microphone = if cfg!(target_os = "macos") {
+            0.5..0.82
+        } else {
+            0.08..0.12
+        };
         for (name, level) in [
-            ("Game", 0.3),
-            ("Media", 0.4),
-            ("Micro", 0.1),
-            ("Autres", 0.1),
+            ("Game", 0.28..0.32),
+            ("Media", 0.38..0.42),
+            ("Micro", microphone),
+            ("Autres", 0.08..0.12),
         ] {
             let (low, high, jump) = levels[name];
             assert!(
-                (low - level).abs() < 0.02 && (high - level).abs() < 0.02,
+                level.contains(&low) && level.contains(&high) && high - low < 0.04,
                 "{name}"
             );
             assert!(jump < 1.3, "{name} : son coupé");
@@ -985,6 +1065,88 @@ mod tests {
         let color = &picture.rgba[middle..middle + 4];
         println!("couleur : {color:?}");
         assert!(color[0] > 245 && color[1] < 10 && color[2] < 10);
+    }
+
+    /// Les annonces passent devant tout, mais jamais dans une vidéo de l'écran.
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "demande MEMENTO_DATA_DIR et le premier fil"]
+    fn a_notice_never_shows_in_a_recording() {
+        use crate::media::mp4::{Kind, Movie};
+        use crate::media::picture::Film;
+        use crate::overlay::{Kind as Mood, Notice, macos_tests::pump, show};
+
+        let data = PathBuf::from(std::env::var_os("MEMENTO_DATA_DIR").expect("MEMENTO_DATA_DIR"));
+        let mut first = None;
+        for noticed in [false, true] {
+            let show = || {
+                show(Notice {
+                    kind: Mood::Working,
+                    title: "Clip enregistré".to_owned(),
+                    detail: "Hunt Showdown 1896 · 1 min 30".to_owned(),
+                    over_memento: false,
+                });
+            };
+            if noticed {
+                show();
+                pump(Duration::from_secs(1));
+                let shot = data.join("annonce.png");
+                let taken = Program::new("screencapture").arg("-x").arg(&shot).status();
+                assert!(taken.expect("screencapture").success());
+            }
+            let config = CaptureConfig {
+                source: Source::Monitor {
+                    device: list_monitors()[0].device.clone(),
+                },
+                resolution: Resolution::P720,
+                fps: 30,
+                record_system_audio: false,
+                record_mic: false,
+                chime: false,
+                overlay: false,
+                clips_dir: data.join("ecran"),
+                ..CaptureConfig::default()
+            };
+            let replay = Replay::spawn(config, Roster::default(), || {}).expect("replay");
+            replay.start();
+            wait_for("démarrage", 20, || {
+                pump(Duration::from_millis(10));
+                matches!(replay.status().state, State::Running(_))
+            });
+            if noticed {
+                show();
+            }
+            pump(Duration::from_secs(3));
+            let Event::Saved { path, duration } = clip(&replay) else {
+                panic!("clip refusé");
+            };
+            println!("{} · {duration:?}", path.display());
+            let movie = Movie::open(&path).expect("clip");
+            let Kind::Video { width, height } = movie.video().expect("vidéo").kind else {
+                panic!("piste vidéo");
+            };
+            let mut film = Film::open(&path, &movie).expect("décodeur");
+            film.seek(2 * system::TICKS_PER_SECOND).expect("image");
+            let picture = film.picture((width, height)).expect("image");
+            let row = picture.width as usize * 4;
+            // Coin de l'annonce, sans la barre des menus, où l'heure tourne.
+            let corner: Vec<u8> = picture
+                .rgba
+                .chunks(row)
+                .skip(height as usize / 16)
+                .take(height as usize / 8)
+                .flat_map(|line| &line[row * 3 / 4..])
+                .copied()
+                .collect();
+            let Some(first) = &first else {
+                first = Some(corner);
+                continue;
+            };
+            let apart = first.iter().zip(&corner);
+            let apart = apart.filter(|(a, b)| a.abs_diff(**b) > 24).count();
+            println!("{apart} valeurs différentes sur {}", corner.len());
+            assert!(apart * 200 < corner.len(), "l'annonce est dans la vidéo");
+        }
     }
 
     /// Demande un bus de session avec le vrai portail, et deux vidéos PipeWire toutes rouges.

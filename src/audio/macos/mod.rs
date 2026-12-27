@@ -8,6 +8,8 @@
 mod apps;
 mod hal;
 mod lane;
+mod microphone;
+mod tape;
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::{CStr, c_void};
@@ -17,12 +19,18 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use objc2::rc::autoreleasepool;
 
-use apps::Identity;
+pub(crate) use apps::{Identity, is_game};
+pub(crate) use lane::is_supported as is_mixing_supported;
+pub(crate) use microphone::Microphone;
+
 use hal::{INPUT, OUTPUT, Object};
 use lane::{Lane, Route, Settings, Source};
 
 use super::outputs::next_output;
-use super::{AudioApp, Command, Device, Endpoint, MixPlan, Shared, Snapshot, is_virtual};
+use super::{
+    AudioApp, Command, Device, Endpoint, MixPlan, Roster, RosterState, Shared, Snapshot, Voice,
+    is_virtual,
+};
 use crate::config::{AppRule, ChannelId};
 
 const TICK: Duration = Duration::from_millis(33);
@@ -48,7 +56,7 @@ fn symbol(name: &CStr) -> Option<*mut c_void> {
 }
 
 pub(super) fn run(plan: MixPlan, commands: &Receiver<Command>, shared: &Shared) {
-    let mut worker = Worker::new(plan);
+    let mut worker = Worker::new(plan, shared.roster.clone());
     let mut next_scan = Instant::now();
     loop {
         match commands.recv_timeout(TICK) {
@@ -105,6 +113,7 @@ struct Slot {
 
 struct Worker {
     plan: MixPlan,
+    roster: Roster,
     /// Règles des applications vues mais absentes du plan : classement automatique.
     discovered: BTreeMap<String, AppRule>,
     players: BTreeMap<Object, Player>,
@@ -129,9 +138,10 @@ struct Worker {
 }
 
 impl Worker {
-    fn new(plan: MixPlan) -> Self {
+    fn new(plan: MixPlan, roster: Roster) -> Self {
         Self {
             plan,
+            roster,
             discovered: BTreeMap::new(),
             players: BTreeMap::new(),
             ignored: Vec::new(),
@@ -298,12 +308,14 @@ impl Worker {
         let mut wanted = BTreeMap::new();
         let now = Instant::now();
         let default = self.output.as_ref().map(|(device, _)| device.id.clone());
+        let recorded = self.roster.is_listened();
         for process in self.players.keys().copied().collect::<Vec<_>>() {
             let identity = &self.players[&process].identity;
             let rule = self.rule(&identity.key);
             let (is_app, is_system) = (identity.is_app(), identity.is_system());
             let chosen = self.chosen_output(rule.channel);
             let settings = Settings {
+                channel: Some(rule.channel.unwrap_or(ChannelId::MASTER)),
                 trim: rule.trim,
                 effects: if is_system {
                     Vec::new()
@@ -333,8 +345,9 @@ impl Worker {
             };
             // Passer par 100 % en réglant un volume ne doit pas ouvrir et fermer le canal.
             let taken = self.trusted && recent(player.changed);
-            // Un canal prêt d'avance n'a plus qu'à démarrer au premier son de l'application.
-            let prepared = taken && (is_app || player.played.is_some());
+            // Un canal prêt d'avance n'a plus qu'à démarrer au premier son de l'application : elle
+            // ne s'entend pas sans ses réglages, et rien ne manque au clip.
+            let prepared = (taken || recorded) && (is_app || player.played.is_some());
             if prepared || recent(player.played) {
                 let source = Source::App { process, taken };
                 let route = Route { source, output };
@@ -352,6 +365,7 @@ impl Worker {
             if let (Some(output), Some(microphone)) = (output, self.real_microphone()) {
                 let source = Source::Microphone(microphone);
                 let settings = Settings {
+                    channel: None,
                     trim: 1.0,
                     effects: self.plan.effects(ChannelId::MIC),
                     volume: 1.0,
@@ -416,7 +430,7 @@ impl Worker {
             if self.failed.contains_key(&key) {
                 continue;
             }
-            match Lane::start(route, settings) {
+            match Lane::start(route, settings, self.roster.clone()) {
                 Ok(lane) => {
                     lane.run(on);
                     // Des deux canaux précédents, garder celui qui s'entend.
@@ -450,7 +464,27 @@ impl Worker {
         }
     }
 
+    /// Ce que l'enregistrement doit savoir. Le son de chaque application, lui, vient des canaux.
+    fn roster(&self) -> RosterState {
+        let channels = self.plan.channels.iter();
+        let heard = self.players.values().filter(|p| p.played.is_some());
+        let voices = heard.map(|player| Voice {
+            pid: player.identity.pid,
+            channel: self
+                .rule(&player.identity.key)
+                .channel
+                .unwrap_or(ChannelId::MASTER),
+        });
+        RosterState {
+            names: channels.map(|c| (c.id, c.name.clone())).collect(),
+            voices: voices.collect(),
+            lanes: Default::default(),
+            microphone: self.plan.effects(ChannelId::MIC).into_iter().next(),
+        }
+    }
+
     fn publish(&mut self, shared: &Shared) {
+        *self.roster.lock() = self.roster();
         let mut apps: BTreeMap<&str, AudioApp> = BTreeMap::new();
         let mut levels: BTreeMap<ChannelId, f32> = BTreeMap::new();
         let mut loudest = 0.0f32;
@@ -549,7 +583,7 @@ fn endpoint(source: Option<&(Device, Object)>, scope: u32, peak: f32) -> Endpoin
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::audio::Mixer;
     use crate::config::Config;
@@ -558,6 +592,7 @@ mod tests {
     #[test]
     fn an_untouched_application_plays_by_itself() {
         let same = Settings {
+            channel: None,
             trim: 1.0,
             effects: Vec::new(),
             volume: 1.0,
@@ -589,7 +624,7 @@ mod tests {
         }
     }
 
-    struct Playing(std::process::Child);
+    pub(crate) struct Playing(std::process::Child);
 
     impl Drop for Playing {
         fn drop(&mut self) {
@@ -625,6 +660,49 @@ mod tests {
         std::fs::write(&path, wave).expect("note");
         let mut player = std::process::Command::new("/usr/bin/afplay");
         Playing(player.arg(path).spawn().expect("afplay"))
+    }
+
+    /// Une note jouée par une copie de ce programme, sous un autre nom.
+    pub(crate) fn note_at(
+        frequency: f64,
+        level: f32,
+        name: &str,
+        folder: &std::path::Path,
+    ) -> Playing {
+        let program = folder.join(name);
+        std::fs::copy(std::env::current_exe().expect("programme"), &program).expect("copie");
+        let mut player = std::process::Command::new(program);
+        player
+            .args(["--ignored", "--exact", "audio::macos::tests::a_note"])
+            .env("MEMENTO_TEST_NOTE", format!("{frequency} {level}"));
+        Playing(player.spawn().expect("note"))
+    }
+
+    #[test]
+    #[ignore = "lancé par note_at"]
+    fn a_note() {
+        let note = std::env::var("MEMENTO_TEST_NOTE").expect("MEMENTO_TEST_NOTE");
+        let (frequency, level) = note.split_once(' ').expect("deux nombres");
+        let frequency: f64 = frequency.parse().expect("fréquence");
+        let level: f64 = level.parse().expect("niveau");
+        let samples: Vec<i16> = (0..48_000 * 60)
+            .flat_map(|index| {
+                let angle = std::f64::consts::TAU * frequency * f64::from(index) / 48_000.0;
+                [(angle.sin() * level * 32767.0) as i16; 2]
+            })
+            .collect();
+        crate::media::play_once(&samples).expect("sortie");
+    }
+
+    /// BlackHole devient la sortie et le micro par défaut : ce qui en sort y revient.
+    pub(crate) fn use_blackhole() {
+        for scope in [OUTPUT, INPUT] {
+            let devices = hal::devices(scope).expect("périphériques").into_iter();
+            let mut devices = devices.filter(|(device, _)| device.name.contains("BlackHole"));
+            let (_, object) = devices.next().expect("BlackHole");
+            hal::default_device(scope).set(object).expect("défaut");
+            hal::set_volume(object, scope, 1.0).expect("volume");
+        }
     }
 
     /// Écoute la sortie elle-même, que BlackHole rend comme un micro : c'est ce qu'entendrait

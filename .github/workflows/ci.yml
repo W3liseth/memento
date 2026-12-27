@@ -85,6 +85,9 @@ jobs:
       - name: Essai du mixage macOS
         if: runner.os == 'macOS'
         run: sh installeurs/essai-macos-son.sh
+      - name: Essai des clips macOS
+        if: runner.os == 'macOS'
+        run: bash installeurs/essai-macos-clips.sh
       - name: Essai du mixage Linux
         if: runner.os == 'Linux'
         run: |

@@ -14,6 +14,10 @@ app="$folder/Memento.app"
 program="$app/Contents/MacOS/memento"
 codesign --verify --strict "$app"
 lipo "$program" -verify_arch arm64 x86_64
+# Absent avant macOS 12.3 : le programme doit pouvoir s'ouvrir sans lui.
+for arch in arm64 x86_64; do
+    otool -arch "$arch" -l "$program" | grep -A3 LC_LOAD_WEAK_DYLIB | grep -q ScreenCaptureKit
+done
 test "$("$program" --version)" = "$version"
 test "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "$version"
 

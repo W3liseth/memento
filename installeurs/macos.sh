@@ -40,8 +40,8 @@ cat > "$app/Contents/Info.plist" <<FIN
     <key>LSMinimumSystemVersion</key><string>11.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
     <key>NSHighResolutionCapable</key><true/>
-    <key>NSAudioCaptureUsageDescription</key><string>Memento règle le volume, la sortie et les effets de chaque application, et affiche son niveau.</string>
-    <key>NSMicrophoneUsageDescription</key><string>Memento traite votre micro avant de l'envoyer vers la sortie que vous choisissez.</string>
+    <key>NSAudioCaptureUsageDescription</key><string>Memento règle le volume, la sortie et les effets de chaque application, affiche son niveau, et enregistre son son dans vos clips.</string>
+    <key>NSMicrophoneUsageDescription</key><string>Memento enregistre votre voix dans vos clips, et la traite avant de l'envoyer vers la sortie que vous choisissez.</string>
 </dict>
 </plist>
 FIN

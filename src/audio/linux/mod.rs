@@ -31,7 +31,7 @@ use pulseaudio::protocol::{
 };
 
 use apps::Identity;
-pub(crate) use ear::{Clock, Ear};
+pub(crate) use ear::Ear;
 pub(crate) use guard::run as run_guard;
 use guard::{Guard, OWN, Return, Returns, is_own};
 use lane::{Lane, Route, Settings};

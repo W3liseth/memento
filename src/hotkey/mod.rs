@@ -50,11 +50,18 @@ impl Default for Hotkey {
     }
 }
 
+/// Nom écrit sur la touche.
+const ALT: &str = if cfg!(target_os = "macos") {
+    "Option"
+} else {
+    "Alt"
+};
+
 impl Hotkey {
     /// Libellés des touches, dans l'ordre d'affichage.
     pub fn keys(&self) -> Vec<String> {
         let mut keys = Vec::with_capacity(4);
-        for (held, name) in [(self.ctrl, "Ctrl"), (self.alt, "Alt"), (self.shift, "Maj")] {
+        for (held, name) in [(self.ctrl, "Ctrl"), (self.alt, ALT), (self.shift, "Maj")] {
             if held {
                 keys.push(name.to_owned());
             }

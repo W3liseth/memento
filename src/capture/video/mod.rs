@@ -20,6 +20,8 @@ pub(crate) use self::linux::forget_choice;
 #[cfg(target_os = "linux")]
 use self::linux::{Grabber, Recorder, Studio};
 #[cfg(target_os = "macos")]
+pub(super) use self::macos::Stopped;
+#[cfg(target_os = "macos")]
 use self::macos::{Grabber, Recorder, Studio};
 #[cfg(windows)]
 use self::windows::{Grabber, Recorder, Studio};

@@ -57,16 +57,15 @@ fn wav(samples: &[i16]) -> Vec<u8> {
     out
 }
 
-/// Aucun clip à signaler tant que l'enregistrement n'existe pas sur ce système.
-#[cfg(target_os = "macos")]
-pub fn play_chime() {}
-
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 pub fn play_chime() {
     // Un signal manqué est sans gravité : le clip, lui, est enregistré.
     let _ = std::thread::Builder::new().name("signal".into()).spawn(|| {
         let samples: Vec<i16> = chime_samples().into_iter().flat_map(|s| [s, s]).collect();
-        crate::audio::Loudspeaker::open("Clip enregistré")?.play(&samples)
+        #[cfg(target_os = "macos")]
+        return crate::media::play_once(&samples);
+        #[cfg(target_os = "linux")]
+        return crate::audio::Loudspeaker::open("Clip enregistré")?.play(&samples);
     });
 }
 

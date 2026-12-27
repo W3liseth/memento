@@ -11,5 +11,7 @@ mod windows;
 pub(super) use self::linux::play;
 #[cfg(target_os = "macos")]
 pub(super) use self::macos::play;
+#[cfg(target_os = "macos")]
+pub(crate) use self::macos::play_once;
 #[cfg(windows)]
 pub(super) use self::windows::play;

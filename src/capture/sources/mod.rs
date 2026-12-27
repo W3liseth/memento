@@ -15,6 +15,10 @@ use self::linux as os;
 pub(super) use self::linux::{PORTAL, monitor_place};
 #[cfg(target_os = "macos")]
 use self::macos as os;
+#[cfg(all(test, target_os = "macos"))]
+pub(super) use self::macos::PRETENDED_FRONT;
+#[cfg(target_os = "macos")]
+pub(super) use self::macos::{monitor_size, window_size};
 #[cfg(windows)]
 use self::windows as os;
 #[cfg(all(test, windows))]
