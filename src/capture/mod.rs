@@ -995,7 +995,29 @@ pub(crate) mod tests {
             matches!(replay.status().state, State::Running(_))
         });
         std::thread::sleep(Duration::from_secs(8));
-        assert_eq!(replay.status().audio_warning, None);
+        #[cfg(target_os = "macos")]
+        if let Some(warning) = replay.status().audio_warning {
+            use crate::audio::macos_tests::{SUIVI, blackhole};
+            println!("AVERTI {warning}");
+            let look = |when: &str| {
+                SUIVI.store(true, Ordering::Relaxed);
+                println!(" {when} : BlackHole {}", blackhole());
+                println!("  avertissement {:?}", replay.status().audio_warning);
+            };
+            look("chargé");
+            let _ = Program::new("killall").arg("yes").status();
+            for _ in 0..5 {
+                std::thread::sleep(Duration::from_secs(2));
+                look("charge retombée");
+                println!("  niveaux {:?}", mixer.snapshot().levels);
+            }
+            drop(mixer);
+            for _ in 0..5 {
+                std::thread::sleep(Duration::from_secs(2));
+                look("mixeur fermé");
+            }
+            panic!("FIN DU SUIVI");
+        }
         let Event::Saved { path, duration } = clip(&replay) else {
             panic!("clip refusé");
         };

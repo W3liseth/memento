@@ -47,8 +47,10 @@ fn microphone(session: &Session, take: &Take) -> Result<()> {
     let mut next_check = Instant::now() + CHECK;
     let mut heard = Instant::now();
     let mut works = false;
+    let mut blocks = 0; // Provisoire.
     while !take.is_stopping(session) {
         if let Some((end, mut frames)) = microphone.listen(Duration::from_millis(200))? {
+            blocks += 1;
             let time = clock.place(end, frames.len());
             let duration = frames.len() as i64 * TICKS_PER_SECOND / i64::from(SAMPLE_RATE);
             // Un vrai micro a toujours un souffle.
@@ -78,6 +80,7 @@ fn microphone(session: &Session, take: &Take) -> Result<()> {
                 "aucun son. S'il n'est pas coupé, autoriser Memento dans Réglages Système > Confidentialité et sécurité > Micro"
             );
             take.report(session, Some(&problem));
+            println!("  micro muet : {blocks} blocs reçus, déjà entendu : {works}");
             // Un Mac surchargé ouvre parfois un micro qui reste muet : autant le rouvrir.
             return Ok(());
         }

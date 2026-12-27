@@ -118,6 +118,20 @@ impl Lane {
         }
     }
 
+    /// Provisoire.
+    #[cfg(test)]
+    pub fn describe(&self) -> String {
+        format!(
+            "{:?} tourne={} appels={} reçu={} crête={:.3} panne={:?}",
+            self.route,
+            self.is_running(),
+            self.shared.beats.load(Ordering::Relaxed),
+            self.has_heard(),
+            f32::from_bits(self.shared.peak.load(Ordering::Relaxed)),
+            self.failure()
+        )
+    }
+
     pub fn is_running(&self) -> bool {
         self.shared.running.load(Ordering::Acquire)
     }
@@ -719,6 +733,17 @@ impl Meter {
             shared,
             _call: call,
         })
+    }
+
+    /// Provisoire : appels et crête en 400 ms.
+    pub fn try_level(&self) -> (u32, f32) {
+        let beats = self.shared.beats.load(Ordering::Relaxed);
+        self.shared.peak.store(0, Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(400));
+        (
+            self.shared.beats.load(Ordering::Relaxed) - beats,
+            f32::from_bits(self.shared.peak.load(Ordering::Relaxed)),
+        )
     }
 
     /// Crête des 400 ms qui viennent.
