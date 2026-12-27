@@ -47,7 +47,7 @@ Le programme autonome est `target\release\memento.exe` sous Windows, `target/rel
 
 - **Windows** : les outils C++ de Visual Studio.
 - **macOS** : `xcode-select --install`.
-- **Linux** (Debian, Ubuntu) : `sudo apt install build-essential`. À l'usage, la corbeille passe par `gio` et l'ouverture des clips par `xdg-open`.
+- **Linux** (Debian, Ubuntu) : `sudo apt install build-essential`. À l'usage, une session X11 demande `libxkbcommon-x11-0`, presque toujours déjà là ; la corbeille passe par `gio` et l'ouverture des clips par `xdg-open`.
 
 ### Publier une version
 
