@@ -553,7 +553,7 @@ mod tests {
     use super::*;
     use crate::audio::Mixer;
     use crate::config::Config;
-    use crate::effects::Effects;
+    use crate::effects::{Band, Effects};
 
     #[test]
     fn an_untouched_application_plays_by_itself() {
@@ -680,15 +680,17 @@ mod tests {
             c.effects.boost_gain = 6.0;
         });
         let direct = heard(&|c| c.effects.boost = false);
-        let equalized = heard(&|c| {
-            c.effects.equalizer = true;
-            c.effects.tone = [0.0, -12.0, 0.0];
-        });
-        let effects = Effects {
+        // 12 dB de moins, juste sur la note.
+        let mut effects = Effects {
             equalizer: true,
-            tone: [0.0, -12.0, 0.0],
             ..Effects::default()
         };
+        effects.bands[1] = Band {
+            frequency: 440.0,
+            gain: -12.0,
+            q: 1.0,
+        };
+        let equalized = heard(&|c| c.effects = effects.clone());
         let curve = crate::audio::dsp::curve(&effects, &[440.0])[0];
         // La sortie par défaut change : seul un canal qui a choisi BlackHole s'y entend encore.
         let (elsewhere, _) = hal::devices(OUTPUT)
@@ -718,7 +720,7 @@ mod tests {
         let released = meter.level();
         println!("second Memento : {held}, puis arrêté brutalement : {released}");
 
-        let near = |level: f32, expected: f32| (level - expected).abs() < 0.03;
+        let near = |level: f32, expected: f32| (level - expected).abs() < 0.01;
         assert!(near(shown, 0.2), "niveau affiché");
         assert!(near(untouched, 0.2), "rien ne change sans réglage");
         assert!(near(quarter, 0.05), "volume du canal");
@@ -726,7 +728,7 @@ mod tests {
         assert!(near(boosted, 0.4), "boost de 6 dB");
         assert!(near(direct, 0.2), "effet éteint");
         let expected = 0.2 * crate::audio::dsp::from_db(curve);
-        assert!(expected < 0.15 && near(equalized, expected), "égaliseur");
+        assert!(expected < 0.06 && near(equalized, expected), "égaliseur");
         assert!(left < 0.001, "le canal suit la sortie par défaut");
         assert!(near(routed, 0.2), "sortie choisie pour le canal");
         assert!(near(lowered, 0.1), "volume du canal, de nouveau");
