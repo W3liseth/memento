@@ -175,7 +175,12 @@ fn serve(route: &Route, shared: &Arc<Shared>, roster: &Roster) -> Result<()> {
     /// Sans appel pendant ce temps, le flux est mort : mieux vaut rendre son son à
     /// l'application.
     const DEAD: Duration = Duration::from_secs(3);
+    let begun = Instant::now();
     let mut stream = Stream::open(route, shared)?;
+    if cfg!(test) {
+        eprintln!("SUIVI ouvert en {:?} : {route:?}", begun.elapsed());
+    }
+    let mut noted = Instant::now();
     let mut press = match &route.source {
         Source::App { process, .. } => {
             let pid = Property::new(*process, kAudioProcessPropertyPID, GLOBAL).get()?;
@@ -198,6 +203,18 @@ fn serve(route: &Route, shared: &Arc<Shared>, roster: &Roster) -> Result<()> {
             stream.switch(wanted)?;
             shared.running.store(false, Ordering::Release);
             last = (shared.beats.load(Ordering::Relaxed), Instant::now());
+        }
+        if cfg!(test) && noted.elapsed() > Duration::from_millis(500) {
+            noted = Instant::now();
+            eprintln!(
+                "SUIVI {:?} : voulu {wanted}, tourne {}, entendu {}, appels {}, réglages neufs {}, crête {}",
+                begun.elapsed(),
+                shared.running.load(Ordering::Relaxed),
+                shared.heard.load(Ordering::Relaxed),
+                shared.beats.load(Ordering::Relaxed),
+                shared.fresh.load(Ordering::Relaxed),
+                f32::from_bits(shared.peak.load(Ordering::Relaxed)),
+            );
         }
         let mut pause = 200;
         if stream.started {
