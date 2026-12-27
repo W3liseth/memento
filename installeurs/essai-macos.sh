@@ -30,8 +30,7 @@ cat > "$MEMENTO_DATA_DIR/config.json" << FIN
   "check_updates": false
 }
 FIN
-keys=$(cargo test --locked --lib --no-run --message-format=json 2>/dev/null |
-    jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable != null) | .executable' | tail -1)
+keys=$(sh "$(dirname "$0")/essai-macos-programme.sh")
 "$program" > target/essai/macos.txt 2>&1 &
 pid=$!
 sleep 12

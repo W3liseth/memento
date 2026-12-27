@@ -616,7 +616,7 @@ pub(crate) fn sleep_until(deadline: Instant) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::io::{BufRead, BufReader};
     use std::process::{Child, Command as Program, Stdio};
 
@@ -638,8 +638,7 @@ mod tests {
             let exe = folder.join("FauxJeu.exe");
             std::fs::copy(std::env::current_exe().expect("programme"), &exe).expect("copie");
             let mut program = Program::new(exe)
-                // Un seul fil : sous macOS, une fenêtre doit naître sur le premier.
-                .args(["--ignored", "--nocapture", "--exact", "--test-threads=1"])
+                .args(["--ignored", "--nocapture", "--exact"])
                 .arg("capture::tests::a_fake_game")
                 .stdout(Stdio::piped())
                 .spawn()
@@ -690,7 +689,7 @@ mod tests {
 
     #[test]
     #[ignore = "lancé par a_game_starts_and_stops_the_buffer"]
-    fn a_fake_game() {
+    pub(crate) fn a_fake_game() {
         // Ne survit pas à un essai interrompu.
         fake_game(Instant::now() + Duration::from_secs(90));
     }
@@ -1071,7 +1070,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     #[ignore = "demande MEMENTO_DATA_DIR et le premier fil"]
-    fn a_notice_never_shows_in_a_recording() {
+    pub(crate) fn a_notice_never_shows_in_a_recording() {
         use crate::media::mp4::{Kind, Movie};
         use crate::media::picture::Film;
         use crate::overlay::{Kind as Mood, Notice, macos_tests::pump, show};

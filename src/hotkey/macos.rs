@@ -317,7 +317,7 @@ impl Drop for Layout {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// Codes de l'en-tête Events.h, pour un clavier américain comme pour tout autre.
@@ -350,7 +350,7 @@ mod tests {
 
     #[test]
     #[ignore = "appuie sur des touches ; demande le premier fil"]
-    fn shortcuts_work_whatever_has_the_keyboard() {
+    pub(crate) fn shortcuts_work_whatever_has_the_keyboard() {
         use std::sync::mpsc;
         use std::time::Duration;
 

@@ -12,6 +12,8 @@ mod autostart;
 pub mod capture;
 pub mod config;
 pub mod effects;
+#[cfg(all(test, target_os = "macos"))]
+mod first_thread;
 pub mod hotkey;
 pub mod library;
 mod logo;

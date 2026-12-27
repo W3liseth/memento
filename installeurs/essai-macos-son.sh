@@ -10,16 +10,15 @@ sudo killall coreaudiod || true
 # Personne n'est là pour répondre aux demandes d'autorisation de macOS.
 allow() {
     for base in "$HOME/Library/Application Support/com.apple.TCC/TCC.db" "/Library/Application Support/com.apple.TCC/TCC.db"; do
-        for service in kTCCServiceMicrophone kTCCServiceAudioCapture kTCCServiceScreenCapture; do
+        for service in kTCCServiceMicrophone kTCCServiceAudioCapture kTCCServiceScreenCapture \
+            kTCCServicePostEvent kTCCServiceAccessibility; do
             sudo sqlite3 "$base" "INSERT OR REPLACE INTO access
                 (service, client, client_type, auth_value, auth_reason, auth_version, indirect_object_identifier, flags)
                 VALUES ('$service', '$1', 1, 2, 4, 1, 'UNUSED', 0);" || true
         done
     done
 }
-cargo test --locked --lib --no-run
-program=$(cargo test --locked --lib --no-run --message-format=json 2>/dev/null |
-    jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable != null) | .executable' | tail -1)
+program=$(sh "$(dirname "$0")/essai-macos-programme.sh")
 allow "$program"
 # macOS regarde aussi le programme à l'origine de tous les autres : ici, celui de GitHub.
 pid=$$

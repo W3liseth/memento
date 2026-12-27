@@ -5,16 +5,14 @@
 set -eu
 test "${CI:-}" = true || { echo "Réservé à la CI." >&2; exit 1; }
 
-program=$(cargo test --locked --lib --no-run --message-format=json 2>/dev/null |
-    jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable != null) | .executable' | tail -1)
+program=$(sh "$(dirname "$0")/essai-macos-programme.sh")
 kept=target/essai
 mkdir -p "$kept"
 status=0
 
-# Un seul fil : macOS réserve les fenêtres et les raccourcis au premier.
 run() {
     echo "::group::$1"
-    perl -e 'alarm shift; exec @ARGV' 90 "$program" --ignored --exact --nocapture --test-threads=1 "$1" || {
+    perl -e 'alarm shift; exec @ARGV' 90 "$program" --ignored --exact --nocapture "$1" || {
         echo "::error::$1"
         status=1
     }

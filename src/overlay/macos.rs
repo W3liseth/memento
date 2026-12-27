@@ -238,7 +238,7 @@ pub(crate) mod tests {
 
     #[test]
     #[ignore = "demande un écran et le premier fil"]
-    fn a_notice_replaces_the_previous_one_then_leaves() {
+    pub(crate) fn a_notice_replaces_the_previous_one_then_leaves() {
         let shown =
             || SHOWN.with_borrow(|s| s.as_ref().map(|(n, panel)| (*n, panel.window.alphaValue())));
         let announce = |title: &str| {

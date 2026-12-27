@@ -21,6 +21,8 @@ pub use self::keys::pressed_combination;
 pub use self::linux::HotkeyListener;
 #[cfg(target_os = "macos")]
 pub use self::macos::HotkeyListener;
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) use self::macos::tests as macos_tests;
 #[cfg(windows)]
 use self::windows::key_name;
 #[cfg(windows)]
