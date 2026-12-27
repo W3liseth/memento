@@ -827,18 +827,29 @@ pub(crate) mod tests {
         hal::default_device(OUTPUT).set(object).expect("sortie");
         hal::set_volume(object, OUTPUT, 1.0).expect("volume");
         let meter = lane::Meter::open(object).expect("écoute");
-        for turn in 0..25 {
-            let _playing = note(0.2);
-            std::thread::sleep(Duration::from_secs(1));
+        for turn in 0..45 {
+            let playing = (turn % 6 == 0).then(|| note(0.2));
+            if let Some(playing) = playing {
+                std::mem::forget(playing);
+                std::thread::sleep(Duration::from_secs(2));
+            }
             let mut other = std::process::Command::new(std::env::current_exe().expect("programme"));
             let name = "audio::macos::tests::a_mixer_that_will_be_killed";
             let other = other
                 .args(["--ignored", "--exact", "--nocapture", name])
                 .spawn();
             let other = Playing(other.expect("second Memento"));
-            let levels: Vec<String> = (0..16).map(|_| format!("{:.2}", meter.level())).collect();
+            let levels: Vec<String> = (0..14).map(|_| format!("{:.2}", meter.level())).collect();
             println!("TOUR {turn} : {}", levels.join(" "));
             drop(other);
+            std::thread::sleep(Duration::from_millis(if turn % 2 == 0 {
+                100
+            } else {
+                1000
+            }));
+            if turn % 6 == 5 {
+                let _ = std::process::Command::new("killall").arg("afplay").status();
+            }
         }
     }
 
