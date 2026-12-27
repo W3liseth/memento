@@ -15,8 +15,9 @@ use crate::media::SAMPLE_RATE;
 use crate::media::converter::{Converter, pcm};
 use crate::system::{TICKS_PER_SECOND, now_ticks};
 
-/// Au-delà de deux secondes en attente, plus personne ne vient chercher le son.
-const FULL: usize = 2 * SAMPLE_RATE as usize;
+/// Trames qui peuvent attendre : le thread du canal vient les chercher bien avant. La place est
+/// prise d'avance, le thread audio ne devant rien allouer.
+const ROOM: usize = 1 << 16;
 
 #[derive(Default)]
 pub(super) struct Tape {
@@ -24,12 +25,25 @@ pub(super) struct Tape {
     reel: Mutex<Reel>,
 }
 
-#[derive(Default)]
+pub(super) fn reel() -> Vec<Frame> {
+    Vec::with_capacity(ROOM)
+}
+
 struct Reel {
     frames: Vec<Frame>,
     /// Instant où la dernière trame est arrivée, et retard qu'elle avait pris.
     arrived: i64,
     late: usize,
+}
+
+impl Default for Reel {
+    fn default() -> Self {
+        Self {
+            frames: reel(),
+            arrived: 0,
+            late: 0,
+        }
+    }
 }
 
 impl Tape {
@@ -39,11 +53,11 @@ impl Tape {
             kept.clear();
             return;
         }
-        if kept.len() < FULL {
+        if kept.len() + block.len() <= kept.capacity() {
             kept.extend_from_slice(block);
         }
         if let Some(mut reel) = self.reel.try_lock() {
-            if reel.frames.len() < FULL {
+            if reel.frames.len() + kept.len() <= reel.frames.capacity() {
                 reel.frames.append(kept);
             }
             kept.clear();
@@ -75,7 +89,7 @@ impl Press {
             rate,
             converter,
             clock: Clock::default(),
-            frames: Vec::new(),
+            frames: reel(),
         })
     }
 
@@ -142,7 +156,7 @@ mod tests {
     #[test]
     fn a_recording_is_always_at_48_khz() {
         let roster = Roster::default();
-        let (sender, blocks) = mpsc::sync_channel(64);
+        let (sender, blocks) = mpsc::sync_channel(128);
         roster.listen(Some(sender));
         let tape = Tape::default();
         let mut press = Press::new(roster, 7, 44_100.0).expect("mise en forme");
@@ -150,7 +164,7 @@ mod tests {
         let note: Vec<Frame> = (0..44_100)
             .map(|at| [(f64::from(at) * std::f64::consts::TAU / 100.0).sin() as f32 * 0.5; 2])
             .collect();
-        let mut kept = Vec::new();
+        let mut kept = reel();
         for block in note.chunks(441) {
             tape.record(&mut kept, block, 0);
             press.run(&tape, ChannelId::GAME).expect("bloc");

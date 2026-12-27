@@ -25,7 +25,7 @@ use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString};
 use parking_lot::Mutex;
 
 use super::hal::{self, GLOBAL, INPUT, OUTPUT, OWN, Object, Property, check};
-use super::tape::{Press, Tape};
+use super::tape::{self, Press, Tape};
 use crate::audio::Roster;
 use crate::audio::dsp::{self, Frame, Processor};
 use crate::audio::planes::{self, Plane};
@@ -426,7 +426,7 @@ impl Stream {
                 trim: 0.0,
                 processor: Processor::at(opened_at),
                 block: Vec::with_capacity(8192),
-                kept: Vec::with_capacity(1 << 15),
+                kept: tape::reel(),
                 useful,
                 stereo,
                 plays: !matches!(route.source, Source::App { taken: false, .. }),
