@@ -1,0 +1,1 @@
+//! Décodage sous macOS.

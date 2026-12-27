@@ -1,7 +1,11 @@
 //! Raccourcis clavier globaux, actifs même quand un jeu a le focus.
 
 #[cfg(unix)]
-mod unix;
+mod keys;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(windows)]
 mod windows;
 
@@ -10,9 +14,13 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 #[cfg(unix)]
-use self::unix::key_name;
+use self::keys::key_name;
 #[cfg(unix)]
-pub use self::unix::{HotkeyListener, pressed_combination};
+pub use self::keys::pressed_combination;
+#[cfg(target_os = "linux")]
+pub use self::linux::HotkeyListener;
+#[cfg(target_os = "macos")]
+pub use self::macos::HotkeyListener;
 #[cfg(windows)]
 use self::windows::key_name;
 #[cfg(windows)]

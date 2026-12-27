@@ -9,8 +9,9 @@ use std::time::SystemTime;
 
 use anyhow::{Context, Result, bail};
 
-use super::{Clip, LocalTime, Picture};
+use super::{Clip, LocalTime, Picture, THUMBNAIL_SIZE};
 use crate::media::mp4::{Kind, Movie};
+use crate::media::picture::Film;
 use crate::system::{TICKS_PER_SECOND, unavailable};
 
 /// Rien à préparer sur le thread de la bibliothèque.
@@ -63,8 +64,20 @@ pub(super) fn read_video(path: &Path, clip: &mut Clip) {
     }
 }
 
-pub(super) fn thumbnail(_path: &Path) -> Result<Picture> {
-    Err(unavailable("Vignettes"))
+pub(super) fn thumbnail(path: &Path) -> Result<Picture> {
+    let movie = Movie::open(path)?;
+    let mut film = Film::open(path, &movie)?;
+    let middle = movie
+        .video()
+        .map_or(0, |track| track.to_ticks(track.end) / 2);
+    film.seek_key(middle)?.context("clip sans image")?;
+    let (width, height) = THUMBNAIL_SIZE;
+    let picture = film.picture((width as u32, height as u32))?;
+    Ok(Picture {
+        width: picture.width as usize,
+        height: picture.height as usize,
+        rgba: picture.rgba,
+    })
 }
 
 pub(super) fn icon(_path: &Path) -> Result<Picture> {

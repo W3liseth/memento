@@ -526,6 +526,8 @@ impl App {
             self.refresh_sources();
         }
         self.was_focused = focused;
+        #[cfg(unix)]
+        overlay::set_memento_in_front(focused);
     }
 
     fn refresh_sources(&mut self) {
@@ -856,10 +858,7 @@ impl App {
                 bottom: 14,
             }))
             .show(ui, |ui| {
-                // Un moteur qui n'existe pas ici ne se rappelle que là où il manque.
-                if cfg!(windows) || self.page == Page::Mixer {
-                    self.audio_error(ui);
-                }
+                self.audio_error(ui);
                 match self.page {
                     Page::Mixer => self.mixer_page(ui),
                     Page::Clips => self.clips_page(ui),

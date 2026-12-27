@@ -5,9 +5,9 @@ pub(crate) mod cut;
 #[cfg(windows)]
 pub(crate) mod gpu;
 pub(crate) mod mp4;
-mod picture;
+pub(crate) mod picture;
 pub(crate) mod player;
-mod sound;
+pub(crate) mod sound;
 mod speaker;
 mod survey;
 

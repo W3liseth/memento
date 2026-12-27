@@ -235,7 +235,7 @@ impl App {
         );
         if cfg!(not(windows)) {
             let missing = format!(
-                "Enregistrement, lecteur de clips, raccourcis globaux et zone de notification n'existent pour l'instant que sous Windows. Sur {}, Memento range les clips et les ouvre dans le lecteur du bureau.",
+                "La zone de notification et le démarrage avec la session n'existent pour l'instant que sous Windows. Sur {}, Memento enregistre tant que sa fenêtre est ouverte, même réduite.",
                 system::NAME
             );
             hint(ui, &missing);

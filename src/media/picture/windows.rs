@@ -1,9 +1,8 @@
 //! Décodage H.264 sur la carte graphique, et mise à l'échelle des images pour l'affichage.
 
 use std::mem::ManuallyDrop;
-use std::path::Path;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_RATIONAL};
@@ -12,184 +11,71 @@ use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Variant::VARIANT;
 use windows::core::{BOOL, Interface};
 
-use super::{Picture, fit, headers, to_annex_b};
+use super::{AnnexB, Picture};
 use crate::media::aac::sample_from;
 use crate::media::gpu::{create_device, nv12_desc};
-use crate::media::mp4::{Kind, Movie, SampleReader, Track};
+use crate::media::mp4::Track;
 
 /// Image décodée, encore dans la mémoire de la carte graphique.
-struct Decoded {
+pub(super) struct Decoded {
+    /// Instant d'affichage dans le film.
+    pub time: i64,
     texture: ID3D11Texture2D,
     slice: u32,
-    /// Instant d'affichage dans le film.
-    time: i64,
     /// Le décodeur ne réutilise pas la texture tant que l'échantillon vit.
     _sample: IMFSample,
 }
 
-/// Lit les images d'un fichier dans l'ordre d'affichage, à partir de n'importe quel instant.
-pub(crate) struct Film {
+pub(super) struct Decoder {
     device: ID3D11Device,
-    decoder: IMFTransform,
+    transform: IMFTransform,
     _manager: IMFDXGIDeviceManager,
-    reader: SampleReader,
-    track: Track,
-    /// En-têtes H.264 en Annex B, à placer devant chaque image clé.
-    headers: Vec<u8>,
-    width: u32,
-    height: u32,
-    /// Prochain échantillon à donner au décodeur.
-    next: usize,
-    drained: bool,
-    current: Option<Decoded>,
+    units: AnnexB,
+    size: (u32, u32),
     scaler: Option<Scaler>,
-    raw: Vec<u8>,
-    annex_b: Vec<u8>,
 }
 
-impl Film {
-    pub fn open(path: &Path, movie: &Movie) -> Result<Self> {
-        let track = movie
-            .video()
-            .context("ce fichier ne contient pas d'image")?;
-        ensure!(
-            &track.format() == b"avc1",
-            "format vidéo non pris en charge : {}",
-            String::from_utf8_lossy(&track.format())
-        );
-        let Kind::Video { width, height } = track.kind else {
-            bail!("piste vidéo inattendue");
-        };
-        let headers = headers(track.config(b"avcC").context("en-tête H.264 absent")?)?;
+impl Decoder {
+    pub fn open(track: &Track, size: (u32, u32)) -> Result<Self> {
+        let units = AnnexB::new(track)?;
         let device = create_device(0)?;
-        let (decoder, manager) = open_decoder(&device, track, width, height)?;
+        let (transform, manager) = open_decoder(&device, track, size.0, size.1)?;
         Ok(Self {
             device,
-            decoder,
+            transform,
             _manager: manager,
-            reader: SampleReader::open(path)?,
-            track: track.clone(),
-            headers,
-            width,
-            height,
-            next: 0,
-            drained: false,
-            current: None,
+            units,
+            size,
             scaler: None,
-            raw: Vec::new(),
-            annex_b: Vec::new(),
         })
     }
 
-    fn time_of(&self, index: usize) -> i64 {
-        let sample = &self.track.samples[index];
-        self.track.to_ticks(sample.time + i64::from(sample.shift))
+    /// Oublie tout ce qui n'est pas encore rendu.
+    pub fn flush(&mut self) -> Result<()> {
+        // SAFETY: message sans argument.
+        unsafe { self.transform.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0) }
+            .context("décodeur vidéo")
     }
 
-    /// Dernière image affichée à l'instant `ticks`, et son image clé de départ.
-    fn locate(&self, ticks: i64) -> (usize, usize) {
-        // Une demi-image de marge absorbe les arrondis d'échelle de temps.
-        let count = self.track.samples.len();
-        let mut best = 0;
-        let mut best_time = i64::MIN;
-        for index in 0..count {
-            let time = self.time_of(index);
-            if time <= ticks + 2 && time > best_time {
-                best = index;
-                best_time = time;
-            }
+    /// Plus rien ne viendra : fait sortir les dernières images.
+    pub fn drain(&mut self) -> Result<()> {
+        // SAFETY: messages sans argument.
+        unsafe {
+            self.transform
+                .ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0)?;
+            self.transform
+                .ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0)?;
         }
-        let key = (0..=best)
-            .rev()
-            .find(|&i| self.track.samples[i].key)
-            .unwrap_or(0);
-        (best, key)
-    }
-
-    /// Avance jusqu'à l'image visible à l'instant `ticks`. Rend son instant.
-    pub fn seek(&mut self, ticks: i64) -> Result<Option<i64>> {
-        let (target, key) = self.locate(ticks);
-        let target_time = self.time_of(target);
-        if let Some(current) = &self.current
-            && current.time == target_time
-        {
-            return Ok(Some(target_time));
-        }
-        // Continuer depuis la position actuelle évite de redécoder depuis l'image clé.
-        let ahead = self
-            .current
-            .as_ref()
-            .is_some_and(|c| c.time < target_time && self.next > key && !self.drained);
-        if !ahead {
-            // SAFETY: message sans argument.
-            unsafe { self.decoder.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0) }
-                .context("décodeur vidéo")?;
-            self.next = key;
-            self.drained = false;
-            self.current = None;
-        }
-        while self.advance()? {
-            if self.current.as_ref().is_some_and(|c| c.time >= target_time) {
-                break;
-            }
-        }
-        Ok(self.time())
-    }
-
-    /// Montre la dernière image clé avant `ticks` : bien plus rapide qu'une image exacte.
-    pub fn seek_key(&mut self, ticks: i64) -> Result<Option<i64>> {
-        let (_, key) = self.locate(ticks);
-        self.seek(self.time_of(key))
-    }
-
-    /// Passe à l'image suivante ; `false` à la fin du fichier.
-    pub fn advance(&mut self) -> Result<bool> {
-        loop {
-            if let Some(decoded) = self.pull()? {
-                self.current = Some(decoded);
-                return Ok(true);
-            }
-            if self.next < self.track.samples.len() {
-                self.push()?;
-            } else if !self.drained {
-                self.drained = true;
-                // SAFETY: messages sans argument.
-                unsafe {
-                    self.decoder
-                        .ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0)?;
-                    self.decoder.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0)?;
-                }
-            } else {
-                return Ok(false);
-            }
-        }
-    }
-
-    pub fn time(&self) -> Option<i64> {
-        self.current.as_ref().map(|c| c.time)
-    }
-
-    pub fn size(&self) -> (u32, u32) {
-        (self.width, self.height)
-    }
-
-    fn push(&mut self) -> Result<()> {
-        let sample = self.track.samples[self.next];
-        self.reader.read(&sample, &mut self.raw)?;
-        self.annex_b.clear();
-        if sample.key {
-            self.annex_b.extend_from_slice(&self.headers);
-        }
-        to_annex_b(&self.raw, &mut self.annex_b)?;
-        let time = self.time_of(self.next);
-        let input = sample_from(&self.annex_b, time, 0)?;
-        // SAFETY: la sortie vient d'être vidée, le décodeur accepte donc une entrée.
-        unsafe { self.decoder.ProcessInput(0, &input, 0) }.context("décodage de la vidéo")?;
-        self.next += 1;
         Ok(())
     }
 
-    fn pull(&mut self) -> Result<Option<Decoded>> {
+    pub fn push(&mut self, sample: &[u8], key: bool, time: i64) -> Result<()> {
+        let input = sample_from(self.units.wrap(sample, key)?, time, 0)?;
+        // SAFETY: la sortie vient d'être vidée, le décodeur accepte donc une entrée.
+        unsafe { self.transform.ProcessInput(0, &input, 0) }.context("décodage de la vidéo")
+    }
+
+    pub fn pull(&mut self) -> Result<Option<Decoded>> {
         loop {
             // SAFETY: le décodeur fournit ses échantillons (vérifié à l'ouverture) ; les champs
             // ManuallyDrop sont repris avant toute sortie.
@@ -197,7 +83,7 @@ impl Film {
                 let mut output = MFT_OUTPUT_DATA_BUFFER::default();
                 let mut status = 0;
                 let result =
-                    self.decoder
+                    self.transform
                         .ProcessOutput(0, std::slice::from_mut(&mut output), &mut status);
                 let sample = ManuallyDrop::take(&mut output.pSample);
                 drop(ManuallyDrop::take(&mut output.pEvents));
@@ -205,7 +91,7 @@ impl Film {
                     Ok(()) => {}
                     Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(None),
                     Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
-                        choose_nv12(&self.decoder)?;
+                        choose_nv12(&self.transform)?;
                         continue;
                     }
                     Err(e) => return Err(e).context("décodage de la vidéo"),
@@ -228,12 +114,10 @@ impl Film {
         }
     }
 
-    /// Copie l'image courante en mémoire centrale, réduite pour tenir dans `bounds`.
-    pub fn picture(&mut self, bounds: (u32, u32)) -> Result<Picture> {
-        let decoded = self.current.as_ref().context("aucune image décodée")?;
-        let size = fit((self.width, self.height), bounds);
+    /// Copie une image en mémoire centrale, à la taille voulue.
+    pub fn picture(&mut self, decoded: &Decoded, size: (u32, u32)) -> Result<Picture> {
         if self.scaler.as_ref().is_none_or(|s| s.size != size) {
-            self.scaler = Some(Scaler::new(&self.device, (self.width, self.height), size)?);
+            self.scaler = Some(Scaler::new(&self.device, self.size, size)?);
         }
         let scaler = self.scaler.as_ref().context("mise à l'échelle absente")?;
         scaler.draw(&decoded.texture, decoded.slice)

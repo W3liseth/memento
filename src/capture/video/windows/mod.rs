@@ -1,9 +1,11 @@
-//! Capture d'écran (Windows Graphics Capture) convertie en NV12 puis encodée à cadence fixe.
+//! Capture d'écran de Windows (Windows Graphics Capture), convertie en NV12 par la carte
+//! graphique.
+
+mod encoder;
 
 use std::mem::ManuallyDrop;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use windows::Foundation::{TimeSpan, TypedEventHandler};
@@ -27,199 +29,64 @@ use windows::Win32::System::WinRT::Direct3D11::{
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::core::{BOOL, Interface, factory};
 
-use super::encoder::{Encoded, Encoder};
-use super::sources::{self, Resolved, Target};
-use super::store::{Track, VideoFormat};
-use super::{LiveInfo, Session, sleep_until};
-use crate::config::Source;
+use self::encoder::Encoder;
+use super::{Area, Encoded, Sink, letterbox};
+use crate::capture::sources::{self, Target};
+use crate::capture::store::VideoFormat;
+use crate::config::CaptureConfig;
 use crate::media::gpu::{create_device, nv12_desc};
-use crate::system::{MediaSession, TICKS_PER_SECOND, now_ticks};
 
 /// Textures NV12 en rotation, et images que l'encodeur peut garder sans qu'on en réécrive une.
 const SURFACES: usize = 12;
 const MAX_IN_FLIGHT: u32 = 9;
-const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(8);
-/// Un jeu fermé laisse le temps de clipper sa fin, ou de rouvrir sa fenêtre s'il change
-/// d'affichage.
-const FAREWELL: Duration = Duration::from_secs(10);
 
-pub(super) fn run(session: &Session) -> Result<()> {
-    let _codecs = MediaSession::start()?;
-    // SAFETY: pseudo-handle du thread courant.
-    let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
+/// Carte graphique partagée par la capture et l'encodage.
+pub(super) struct Studio(ID3D11Device);
 
-    let config = &session.config;
-    // Sans priorité, un jeu qui sature la carte graphique affame la capture.
-    let device = create_device(7)?;
-    let follows_game = config.source == Source::Auto;
-    let known = session.game.lock().clone();
-    let mut resolved = match sources::resolve(&config.source, known.as_ref(), &session.roster) {
-        Ok(resolved) => resolved,
-        // Fermé pendant le démarrage : le superviseur attend le suivant.
-        Err(_) if follows_game => {
-            session.game_over.store(true, Ordering::Relaxed);
-            return Ok(());
-        }
-        Err(e) => return Err(e),
-    };
-    let mut grabber = Grabber::open(&device, resolved.target, config.show_cursor)?;
-
-    // Un jeu s'ouvre souvent dans une petite fenêtre avant de prendre tout l'écran.
-    let screen = match resolved.target {
-        Target::Window(handle) if follows_game => sources::screen_size(handle),
-        _ => None,
-    };
-    let source_size = screen.unwrap_or_else(|| grabber.size());
-    let (width, height) = config.resolution.output_size(source_size);
-    let format = VideoFormat {
-        width,
-        height,
-        fps: config.fps,
-        bitrate: config.quality.bitrate(width, height, config.fps),
-    };
-    let mut encoder = Encoder::new(&device, format.clone())?;
-    session.store.set_format(format);
-    let mut converter = Converter::new(&device, width, height)?;
-
-    let mut live = LiveInfo {
-        source: resolved.label.clone(),
-        process: resolved.process.clone(),
-        encoder: encoder.name.clone(),
-        width,
-        height,
-        fps: config.fps,
-    };
-    let mut subject = Subject::default();
-    subject.update(session, &resolved);
-    if follows_game {
-        *session.game.lock() = Some(resolved.clone());
-    }
-    let mut closed_since = None;
-
-    let interval = Duration::from_secs(1) / config.fps;
-    let frame_ticks = TICKS_PER_SECOND / i64::from(config.fps);
-    let started = Instant::now();
-    let origin = now_ticks();
-    let mut frame_index = 0u64;
-    let mut has_picture = false;
-    let mut second = Instant::now();
-    let mut encoded = 0u32;
-
-    while !session.is_stopping() {
-        let due = started + Duration::from_secs(frame_index) / config.fps;
-        sleep_until(due);
-        // En retard de plus d'une image : on saute les échéances passées au lieu d'accélérer.
-        let behind = due.elapsed().as_nanos() / interval.as_nanos();
-        frame_index += behind as u64;
-        let time = origin + (frame_index as i64) * TICKS_PER_SECOND / i64::from(config.fps);
-        frame_index += 1;
-
-        let mut store = |frame: Encoded<'_>| {
-            encoded += 1;
-            session.store.push(
-                Track::Video,
-                frame.time,
-                frame.duration,
-                frame.key,
-                frame.data,
-            )
-        };
-        encoder.pump(&mut store)?;
-
-        if encoder.is_ready(MAX_IN_FLIGHT)
-            && let Some(frame) = grabber.latest(&device)?
-        {
-            converter.convert(&frame)?;
-            has_picture = true;
-        }
-        if has_picture {
-            // L'encodeur vient parfois de libérer une place : on lui laisse une demi-image.
-            let patience = Instant::now() + interval / 2;
-            while !encoder.is_ready(MAX_IN_FLIGHT) && Instant::now() < patience {
-                std::thread::sleep(Duration::from_millis(1));
-                encoder.pump(&mut store)?;
-            }
-            if encoder.is_ready(MAX_IN_FLIGHT) {
-                encoder.submit(converter.current(), time, frame_ticks, &mut store)?;
-            }
-            if session.live.lock().is_none() {
-                *session.live.lock() = Some(live.clone());
-            }
-        } else if started.elapsed() > FIRST_FRAME_TIMEOUT {
-            bail!("aucune image reçue de « {} »", resolved.label);
-        }
-
-        if second.elapsed() >= Duration::from_secs(1) {
-            let rate = f64::from(encoded) / second.elapsed().as_secs_f64();
-            session
-                .fps_milli
-                .store((rate * 1000.0) as u32, Ordering::Relaxed);
-            encoded = 0;
-            second = Instant::now();
-
-            let next = sources::resolve(&config.source, Some(&resolved), &session.roster);
-            if next.is_ok() {
-                closed_since = None;
-            } else if follows_game
-                && closed_since.get_or_insert_with(Instant::now).elapsed() >= FAREWELL
-            {
-                session.game_over.store(true, Ordering::Relaxed);
-                return Ok(());
-            }
-            if let Ok(next) = next {
-                let lost = grabber.is_closed();
-                if next.target != resolved.target || lost {
-                    // La fenêtre peut se fermer pendant l'ouverture : on réessaiera.
-                    if let Ok(opened) = Grabber::open(&device, next.target, config.show_cursor) {
-                        grabber = opened;
-                        resolved = next;
-                        live.source.clone_from(&resolved.label);
-                        live.process.clone_from(&resolved.process);
-                        if follows_game {
-                            *session.game.lock() = Some(resolved.clone());
-                        }
-                        *session.live.lock() = Some(live.clone());
-                    }
-                }
-            }
-            subject.update(session, &resolved);
-        }
-    }
-    Ok(())
-}
-
-/// Nom sous lequel ranger un clip : le dernier jeu vu plein écran tant qu'il tourne encore.
-#[derive(Default)]
-struct Subject {
-    window: Option<isize>,
-}
-
-impl Subject {
-    fn update(&mut self, session: &Session, resolved: &Resolved) {
-        let name = if let Target::Window(_) = resolved.target {
-            Some(resolved.label.clone())
-        } else if let Some(game) = sources::foreground_game(&session.roster) {
-            if let Target::Window(window) = game.target {
-                self.window = Some(window);
-            }
-            Some(game.label)
-        } else if self.window.is_some_and(sources::window_exists) {
-            return;
-        } else {
-            self.window = None;
-            None
-        };
-        *session.subject.lock() = name;
+impl Studio {
+    pub fn open() -> Result<Self> {
+        // SAFETY: pseudo-handle du thread courant.
+        let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST) };
+        // Sans priorité, un jeu qui sature la carte graphique affame la capture.
+        Ok(Self(create_device(7)?))
     }
 }
 
-/// Rectangle non vide, en pixels de la texture capturée.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Area {
-    left: u32,
-    top: u32,
-    width: u32,
-    height: u32,
+/// Conversion et encodage sur la carte graphique.
+pub(super) struct Recorder {
+    encoder: Encoder,
+    converter: Converter,
+}
+
+impl Recorder {
+    pub fn open(studio: &Studio, format: &VideoFormat) -> Result<Self> {
+        Ok(Self {
+            encoder: Encoder::new(&studio.0, format.clone())?,
+            converter: Converter::new(&studio.0, format.width, format.height)?,
+        })
+    }
+
+    pub fn name(&self) -> &str {
+        &self.encoder.name
+    }
+
+    pub fn pump(&mut self, sink: &mut Sink<'_>) -> Result<()> {
+        self.encoder.pump(sink)
+    }
+
+    pub fn is_ready(&self) -> bool {
+        self.encoder.is_ready(MAX_IN_FLIGHT)
+    }
+
+    pub fn load(&mut self, frame: Frame) -> Result<()> {
+        self.converter.convert(&frame)
+    }
+
+    /// Encode l'image chargée en dernier.
+    pub fn submit(&mut self, time: i64, duration: i64, sink: &mut Sink<'_>) -> Result<()> {
+        self.encoder
+            .submit(self.converter.current(), time, duration, sink)
+    }
 }
 
 impl Area {
@@ -253,7 +120,7 @@ impl Area {
     }
 }
 
-struct Grabber {
+pub(super) struct Grabber {
     target: Target,
     pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
@@ -262,7 +129,7 @@ struct Grabber {
     _item: GraphicsCaptureItem,
 }
 
-struct Frame {
+pub(super) struct Frame {
     texture: ID3D11Texture2D,
     /// Partie utile de la texture.
     area: Area,
@@ -271,7 +138,21 @@ struct Frame {
 }
 
 impl Grabber {
-    fn open(device: &ID3D11Device, target: Target, cursor: bool) -> Result<Self> {
+    pub fn open(
+        studio: &Studio,
+        target: Target,
+        config: &CaptureConfig,
+        _stopping: &dyn Fn() -> bool,
+    ) -> Result<Option<Self>> {
+        Self::film(&studio.0, target, config.show_cursor).map(Some)
+    }
+
+    /// Windows filme à la taille de la source : la carte graphique fera le reste.
+    pub fn aim(&mut self, _size: (u32, u32)) -> Result<()> {
+        Ok(())
+    }
+
+    fn film(device: &ID3D11Device, target: Target, cursor: bool) -> Result<Self> {
         let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
             .context("capture d'écran non prise en charge par ce Windows")?;
         // SAFETY: un handle périmé rend une erreur.
@@ -311,17 +192,18 @@ impl Grabber {
         })
     }
 
-    fn size(&self) -> (u32, u32) {
+    pub fn size(&self) -> (u32, u32) {
         let area = Area::of(self.target, self.pool_size);
         (area.width, area.height)
     }
 
-    fn is_closed(&self) -> bool {
+    pub fn is_closed(&self) -> bool {
         self.closed.load(Ordering::Relaxed)
     }
 
     /// Image la plus récente, ou `None` si rien n'a changé à l'écran.
-    fn latest(&mut self, device: &ID3D11Device) -> Result<Option<Frame>> {
+    pub fn latest(&mut self, studio: &Studio) -> Result<Option<Frame>> {
+        let device = &studio.0;
         let mut newest = None;
         while let Ok(frame) = self.pool.TryGetNextFrame() {
             newest = Some(frame);
@@ -482,15 +364,11 @@ impl Converter {
                 0,
                 D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
             );
-            let from = RECT {
-                left: source.left as i32,
-                top: source.top as i32,
-                right: (source.left + source.width) as i32,
-                bottom: (source.top + source.height) as i32,
-            };
+            let from = RECT::from(source);
             self.context
                 .VideoProcessorSetStreamSourceRect(&processor, 0, true, Some(&from));
-            let to = letterbox((source.width, source.height), (self.width, self.height));
+            let size = (source.width, source.height);
+            let to = RECT::from(letterbox(size, (self.width, self.height)));
             self.context
                 .VideoProcessorSetStreamDestRect(&processor, 0, true, Some(&to));
             for surface in &mut self.surfaces {
@@ -562,43 +440,34 @@ impl Converter {
     }
 }
 
-/// Plus grand rectangle centré qui garde les proportions, aligné sur des pixels pairs (NV12).
-fn letterbox(source: (u32, u32), target: (u32, u32)) -> RECT {
-    let scale =
-        (f64::from(target.0) / f64::from(source.0)).min(f64::from(target.1) / f64::from(source.1));
-    let fit = |length: u32, limit: u32| {
-        let scaled = (f64::from(length) * scale).round() as u32;
-        // Un écart d'un ou deux pixels vient de l'arrondi : on remplit plutôt que de border.
-        if limit.saturating_sub(scaled) <= 2 {
-            limit
-        } else {
-            scaled.max(2) & !1
+impl From<Area> for RECT {
+    fn from(area: Area) -> Self {
+        Self {
+            left: area.left as i32,
+            top: area.top as i32,
+            right: (area.left + area.width) as i32,
+            bottom: (area.top + area.height) as i32,
         }
-    };
-    let (width, height) = (fit(source.0, target.0), fit(source.1, target.1));
-    let left = ((target.0 - width) / 2) & !1;
-    let top = ((target.1 - height) / 2) & !1;
-    RECT {
-        left: left as i32,
-        top: top as i32,
-        right: (left + width) as i32,
-        bottom: (top + height) as i32,
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
     use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 
     use super::*;
+    use crate::system::MediaSession;
 
     /// Lit le coin haut droit de l'écran tel que la capture le voit, en mémoire seulement.
-    fn corner(device: &ID3D11Device, grabber: &mut Grabber, width: u32, height: u32) -> Vec<u8> {
+    fn corner(studio: &Studio, grabber: &mut Grabber, width: u32, height: u32) -> Vec<u8> {
+        let device = &studio.0;
         let mut frame = None;
         let started = Instant::now();
         // Une seconde d'images : la dernière date d'après l'apparition de l'annonce.
         while started.elapsed() < Duration::from_secs(1) {
-            frame = grabber.latest(device).expect("capture").or(frame);
+            frame = grabber.latest(studio).expect("capture").or(frame);
             std::thread::sleep(Duration::from_millis(10));
         }
         let frame = frame.expect("une image récente");
@@ -653,16 +522,16 @@ mod tests {
             .into_iter()
             .find(|m| m.device == name)
             .expect("écran");
-        let device = create_device(7).expect("carte graphique");
-        let mut grabber =
-            Grabber::open(&device, Target::Monitor(monitor.handle), false).expect("capture");
+        let studio = Studio::open().expect("carte graphique");
+        let target = Target::Monitor(monitor.handle);
+        let mut grabber = Grabber::film(&studio.0, target, false).expect("capture");
         let notice = || Notice {
             kind: Kind::Done,
             title: "Clip enregistré".into(),
             detail: "Hunt Showdown 1896 · 5:00".into(),
             over_memento: false,
         };
-        let mut look = || corner(&device, &mut grabber, 480, 120);
+        let mut look = || corner(&studio, &mut grabber, 480, 120);
         let bare = look();
         preview(notice(), monitor.handle, true);
         let hidden = look();
@@ -675,22 +544,6 @@ mod tests {
         assert_ne!(
             bare, visible,
             "l'annonce ne s'affiche pas : le test ne prouve rien"
-        );
-    }
-
-    fn edges(r: RECT) -> [i32; 4] {
-        [r.left, r.top, r.right, r.bottom]
-    }
-
-    #[test]
-    fn same_aspect_ratio_fills_the_picture() {
-        assert_eq!(
-            edges(letterbox((2560, 1440), (1920, 1080))),
-            [0, 0, 1920, 1080]
-        );
-        assert_eq!(
-            edges(letterbox((1367, 769), (1366, 768))),
-            [0, 0, 1366, 768]
         );
     }
 
@@ -717,17 +570,5 @@ mod tests {
             (0, 0, 1282, 752)
         );
         assert_eq!(Area::inside(client(1, 800, 1281, 900), content), None);
-    }
-
-    #[test]
-    fn other_aspect_ratios_are_centered() {
-        assert_eq!(
-            edges(letterbox((1440, 1080), (1920, 1080))),
-            [240, 0, 1680, 1080]
-        );
-        assert_eq!(
-            edges(letterbox((3440, 1440), (1920, 1080))),
-            [0, 138, 1920, 942]
-        );
     }
 }

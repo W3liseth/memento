@@ -155,7 +155,7 @@ fn rebind(shared: &Mutex<Shared>) {
 
 /// Combinaison actuellement enfoncée, lue directement au clavier pour couvrir toutes les
 /// touches. `None` tant que seuls des modificateurs sont tenus.
-pub fn pressed_combination() -> Option<Hotkey> {
+pub fn pressed_combination(_ctx: &eframe::egui::Context) -> Option<Hotkey> {
     use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
     // SAFETY: lecture d'état sans pointeur.
     let held = |vk: u32| unsafe { GetAsyncKeyState(vk as i32) } as u16 & 0x8000 != 0;

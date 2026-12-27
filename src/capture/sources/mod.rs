@@ -1,19 +1,28 @@
 //! Écrans et fenêtres que l'on peut filmer.
 
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(windows)]
 mod windows;
 
 use std::path::PathBuf;
 
+#[cfg(target_os = "linux")]
+use self::linux as os;
+#[cfg(target_os = "linux")]
+pub(super) use self::linux::{PORTAL, monitor_place};
+#[cfg(target_os = "macos")]
+use self::macos as os;
+#[cfg(windows)]
+use self::windows as os;
 #[cfg(all(test, windows))]
 pub(super) use self::windows::PRETENDED_FRONT;
 #[cfg(windows)]
-pub(super) use self::windows::{
-    client_area, foreground_game, game_to_record, resolve, screen_size, window_exists,
-    window_minimized,
-};
-#[cfg(windows)]
-pub use self::windows::{list_monitors, list_windows};
+pub(super) use self::windows::{client_area, window_minimized};
+pub(super) use os::{foreground_game, game_to_record, resolve, screen_size, window_exists};
+pub use os::{list_monitors, list_windows};
 
 /// Ce que la capture doit filmer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,8 +51,17 @@ pub struct MonitorInfo {
 }
 
 impl MonitorInfo {
+    /// Écran que le système fait choisir lui-même, au moment d'enregistrer.
+    pub fn is_chooser(&self) -> bool {
+        self.number == 0
+    }
+
     pub fn label(&self) -> String {
-        format!("Écran {}", self.number)
+        if self.is_chooser() {
+            "Écran partagé".to_owned()
+        } else {
+            format!("Écran {}", self.number)
+        }
     }
 }
 
@@ -53,19 +71,4 @@ pub struct WindowInfo {
     pub exe: String,
     pub path: PathBuf,
     pub(super) handle: isize,
-}
-
-#[cfg(unix)]
-pub(super) fn game_to_record(_: &crate::audio::Roster, _: Option<&Resolved>) -> Option<Resolved> {
-    None
-}
-
-#[cfg(unix)]
-pub fn list_monitors() -> Vec<MonitorInfo> {
-    Vec::new()
-}
-
-#[cfg(unix)]
-pub fn list_windows() -> Vec<WindowInfo> {
-    Vec::new()
 }

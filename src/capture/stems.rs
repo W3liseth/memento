@@ -10,13 +10,27 @@ use std::time::{Duration, Instant};
 use super::Session;
 use super::loopback::{self, AudioInput, Take};
 use super::store::Track;
-use crate::audio::Processed;
+#[cfg(windows)]
 use crate::audio::processes::Family;
+use crate::audio::{Processed, Voice};
 use crate::config::ChannelId;
 use crate::media::SAMPLE_RATE;
 use crate::system::TICKS_PER_SECOND;
 
-const POLL: Duration = Duration::from_millis(100);
+/// Sous Linux, un son bref n'a que ce délai pour être remarqué ; ailleurs, l'application l'est
+/// d'avance.
+const POLL: Duration = Duration::from_millis(if cfg!(target_os = "linux") { 20 } else { 100 });
+
+/// Prises à ouvrir : une par application, ou par son.
+#[cfg(windows)]
+fn select(voices: &[Voice]) -> BTreeMap<u32, ChannelId> {
+    Family::now().select(voices, std::process::id())
+}
+
+#[cfg(target_os = "linux")]
+fn select(voices: &[Voice]) -> BTreeMap<u32, ChannelId> {
+    voices.iter().map(|v| (v.stream, v.channel)).collect()
+}
 
 struct Running {
     channel: ChannelId,
@@ -55,7 +69,7 @@ pub(super) fn run(session: &Arc<Session>) {
             (roster.voices.clone(), roster.lanes.clone())
         };
         if state != known {
-            let mut wanted = Family::now().select(&state.0, std::process::id());
+            let mut wanted = select(&state.0);
             wanted.retain(|pid, _| !state.1.contains(pid));
             let gone: Vec<u32> = running
                 .iter()

@@ -1,8 +1,5 @@
 //! Fenêtre de l'annonce, dessinée avec GDI.
 
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
-
 use anyhow::{Context, Result, ensure};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
@@ -11,29 +8,15 @@ use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
-use super::{COLORS, Kind, Notice};
-
-const HEIGHT: f32 = 66.0;
-const LINE: f32 = 19.0;
-/// Au-delà, la dernière ligne du détail est coupée.
-const MAX_LINES: usize = 4;
-const MARGIN: f32 = 24.0;
-const TEXT_LEFT: f32 = 66.0;
-const MAX_TEXT: f32 = 340.0;
-const ENTER: f32 = 0.22;
-const LEAVE: f32 = 0.35;
-
-// Mêmes teintes que l'interface.
-const TEXT: [u8; 3] = [0xF4, 0xEA, 0xDC];
-const DANGER: [u8; 3] = [0xFF, 0x7A, 0x6B];
-
-/// Numéro de l'annonce la plus récente : les précédentes se retirent aussitôt.
-static LATEST: AtomicU64 = AtomicU64::new(0);
+use super::{
+    COLORS, HEIGHT, LINE, Life, MARGIN, MAX_TEXT, Notice, TEXT, TEXT_LEFT, blend, logo, rounded,
+    wrap,
+};
 
 /// Montre l'annonce sur l'écran de la fenêtre active. Si c'est Memento, seules celles qui le
 /// demandent s'affichent.
 pub(crate) fn show(notice: Notice) {
-    let number = LATEST.fetch_add(1, Ordering::Relaxed) + 1;
+    let life = Life::new(notice.kind);
     // SAFETY: lectures sans condition sur la fenêtre active, qui peut être nulle.
     let monitor = unsafe {
         let window = GetForegroundWindow();
@@ -48,11 +31,11 @@ pub(crate) fn show(notice: Notice) {
     let _ = std::thread::Builder::new()
         .name("annonce".into())
         .spawn(move || {
-            let _ = present(&notice, HMONITOR(monitor as *mut _), number, true);
+            let _ = present(&notice, HMONITOR(monitor as *mut _), &life, true);
         });
 }
 
-fn present(notice: &Notice, monitor: HMONITOR, number: u64, hidden: bool) -> Result<()> {
+fn present(notice: &Notice, monitor: HMONITOR, life: &Life, hidden: bool) -> Result<()> {
     let (screen, scale) = monitor_area(monitor)?;
     let picture = Picture::draw(notice, scale)?;
     let window = Window::create()?;
@@ -64,37 +47,20 @@ fn present(notice: &Notice, monitor: HMONITOR, number: u64, hidden: bool) -> Res
         x: screen.right - margin - picture.width,
         y: screen.top + margin,
     };
-    let lifetime = match notice.kind {
-        Kind::Working => 120.0,
-        Kind::Done => 3.6,
-        Kind::Failed => 6.0,
-    };
-    let born = Instant::now();
     let mut shown = None;
-    loop {
+    while let Some(state) = life.state(scale) {
         window.pump();
-        let age = born.elapsed().as_secs_f32();
-        if age >= lifetime || LATEST.load(Ordering::Relaxed) != number {
-            return Ok(());
-        }
-        let entering = 1.0 - (1.0 - (age / ENTER).min(1.0)).powi(3);
-        let opacity = entering * ((lifetime - age) / LEAVE).min(1.0);
-        let state = (
-            (opacity * 255.0) as u8,
-            ((1.0 - entering) * 18.0 * scale) as i32,
-        );
         if shown != Some(state) {
             let at = POINT {
-                x: corner.x + state.1,
+                x: corner.x + state.shift,
                 ..corner
             };
-            window.paint(&picture, at, state.0)?;
+            window.paint(&picture, at, state.opacity)?;
             shown = Some(state);
         }
-        // Immobile, l'annonce ne coûte plus rien au jeu.
-        let moving = age < ENTER || age > lifetime - LEAVE;
-        std::thread::sleep(Duration::from_millis(if moving { 12 } else { 50 }));
+        life.rest();
     }
+    Ok(())
 }
 
 fn monitor_area(monitor: HMONITOR) -> Result<(RECT, f32)> {
@@ -116,9 +82,9 @@ fn monitor_area(monitor: HMONITOR) -> Result<(RECT, f32)> {
 /// Montre une annonce sur un écran précis, exclue ou non des captures.
 #[cfg(test)]
 pub(crate) fn preview(notice: Notice, monitor: isize, hidden: bool) {
-    let number = LATEST.fetch_add(1, Ordering::Relaxed) + 1;
+    let life = Life::new(notice.kind);
     std::thread::spawn(move || {
-        present(&notice, HMONITOR(monitor as *mut _), number, hidden).expect("annonce");
+        present(&notice, HMONITOR(monitor as *mut _), &life, hidden).expect("annonce");
     });
 }
 
@@ -390,27 +356,11 @@ impl Picture {
         }
 
         let size = (width as f32, height as f32);
-        let mark = if notice.kind == Kind::Failed {
-            DANGER
-        } else {
-            colors.accent
-        };
         for (index, pixel) in canvas.pixels().iter_mut().enumerate() {
             let x = (index % width as usize) as f32 + 0.5;
             let y = (index / width as usize) as f32 + 0.5;
             let mut color = colors.surface.map(f32::from);
-            // Le logo : trois barres de son coupées par un trait.
-            let center = size.1 / (2.0 * scale);
-            for (left, half, bar, ink) in [
-                (22.0, 7.0, 4.0, TEXT),
-                (29.0, 13.0, 4.0, TEXT),
-                (36.0, 5.0, 4.0, TEXT),
-                (45.0, 17.0, 3.5, mark),
-            ] {
-                let bar = (left, center - half, left + bar, center + half);
-                let cover = rounded(x / scale, y / scale, bar, 1.5, scale);
-                blend(&mut color, ink, cover);
-            }
+            logo(&mut color, notice.kind, (x, y), size.1, scale);
             for (mask, ink) in &inks {
                 blend(&mut color, *ink, f32::from(mask[index]) / 255.0);
             }
@@ -424,22 +374,6 @@ impl Picture {
             height,
         })
     }
-}
-
-/// Répartit un texte en lignes qui passent `fits`.
-fn wrap(text: &str, fits: impl Fn(&str) -> bool) -> Vec<String> {
-    let mut lines: Vec<String> = Vec::new();
-    for word in text.split_whitespace() {
-        let full = lines.len() == MAX_LINES;
-        match lines.last_mut() {
-            Some(line) if full || fits(&format!("{line} {word}")) => {
-                line.push(' ');
-                line.push_str(word);
-            }
-            _ => lines.push(word.to_owned()),
-        }
-    }
-    lines
 }
 
 fn measure(canvas: &Canvas, font: &Font, text: &str) -> i32 {
@@ -457,25 +391,10 @@ fn measure(canvas: &Canvas, font: &Font, text: &str) -> i32 {
     size.cx + 2
 }
 
-fn blend(under: &mut [f32; 3], ink: [u8; 3], cover: f32) {
-    for (value, ink) in under.iter_mut().zip(ink) {
-        *value += (f32::from(ink) - *value) * cover;
-    }
-}
-
-/// Part d'un pixel couverte par un rectangle arrondi (gauche, haut, droite, bas).
-fn rounded(x: f32, y: f32, area: (f32, f32, f32, f32), radius: f32, scale: f32) -> f32 {
-    let (half_w, half_h) = ((area.2 - area.0) / 2.0, (area.3 - area.1) / 2.0);
-    let dx = (x - area.0 - half_w).abs() - half_w + radius;
-    let dy = (y - area.1 - half_h).abs() - half_h + radius;
-    let distance = dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - radius;
-    (0.5 - distance * scale).clamp(0.0, 1.0)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::overlay::{Colors, set_colors};
+    use crate::overlay::{Colors, Kind, set_colors};
 
     /// L'annonce « Enregistrement du clip… » n'a pas de détail.
     #[test]
@@ -490,19 +409,6 @@ mod tests {
         assert!(width > TEXT_LEFT as i32 + 100, "{width}");
         notice.title.clear();
         assert!(Picture::draw(&notice, 1.5).is_ok());
-    }
-
-    #[test]
-    fn a_long_detail_takes_several_lines() {
-        let short = |text: &str| text.chars().count() <= 9;
-        assert!(wrap("", short).is_empty());
-        assert_eq!(wrap("Game et Chat", short), ["Game et", "Chat"]);
-        let long = wrap(&"canal ".repeat(20), short);
-        assert_eq!(long.len(), MAX_LINES);
-        assert!(
-            long[MAX_LINES - 1].len() > 9,
-            "la fin ne doit pas se perdre"
-        );
     }
 
     #[test]

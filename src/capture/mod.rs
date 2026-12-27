@@ -1,16 +1,11 @@
 //! Replay instantané : capture en continu, garde les X dernières minutes, en fait des clips.
 
-#[cfg(windows)]
-mod encoder;
 mod export;
-#[cfg(windows)]
 mod loopback;
 mod nal;
 mod sources;
-#[cfg(windows)]
 mod stems;
 mod store;
-#[cfg(windows)]
 mod video;
 
 use std::path::PathBuf;
@@ -26,17 +21,16 @@ use parking_lot::Mutex;
 pub(crate) use export::file_name;
 pub use sources::{MonitorInfo, WindowInfo, list_monitors, list_windows};
 pub use store::clean_leftovers;
+#[cfg(target_os = "linux")]
+pub(crate) use video::forget_choice;
 
 use crate::audio::Roster;
 use crate::config::{CaptureConfig, Source};
 use crate::overlay::{self, Kind, Notice};
 use crate::system;
-#[cfg(windows)]
 use loopback::{AudioInput, Take};
 use sources::{Resolved, Target};
-use store::Store;
-#[cfg(windows)]
-use store::Track;
+use store::{Store, Track};
 
 /// Ce que la capture enregistre en ce moment, pour l'affichage.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -58,7 +52,11 @@ pub enum State {
     Waiting,
     Starting,
     Running(LiveInfo),
-    Failed(String),
+    Failed {
+        reason: String,
+        /// Un nouvel essai suivra de lui-même.
+        retry: bool,
+    },
 }
 
 #[derive(Clone, Debug, Default)]
@@ -95,7 +93,7 @@ pub(crate) struct Session {
     pub stop: AtomicBool,
     pub fps_milli: AtomicU32,
     pub live: Mutex<Option<LiveInfo>>,
-    pub failure: Mutex<Option<String>>,
+    pub failure: Mutex<Option<anyhow::Error>>,
     pub audio_warnings: Mutex<[Option<String>; 2]>,
     /// Nom du jeu ou de la fenêtre au premier plan, pour ranger les clips.
     pub subject: Mutex<Option<String>>,
@@ -282,7 +280,7 @@ impl Supervisor {
     fn begin(&mut self) {
         self.retry_at = None;
         self.watch = None;
-        if cfg!(windows) && self.config.source == Source::Auto {
+        if self.config.source == Source::Auto {
             self.watch = Some(Watch {
                 next: Instant::now(),
                 seen: None,
@@ -321,23 +319,20 @@ impl Supervisor {
     fn try_launch(&mut self) {
         match self.launch() {
             Ok(running) => self.running = Some(running),
-            Err(e) => self.fail(format!("{e:#}")),
+            Err(e) => self.fail(&e),
         }
     }
 
-    fn fail(&mut self, reason: String) {
+    fn fail(&mut self, reason: &anyhow::Error) {
         self.announced = None;
-        self.status.lock().state = State::Failed(reason);
-        // Ailleurs que sous Windows, réessayer n'y changerait rien.
-        self.retry_at = cfg!(windows).then(|| Instant::now() + RETRY);
+        let retry = !is_final(reason);
+        self.status.lock().state = State::Failed {
+            reason: format!("{reason:#}"),
+            retry,
+        };
+        self.retry_at = retry.then(|| Instant::now() + RETRY);
     }
 
-    #[cfg(unix)]
-    fn launch(&self) -> Result<Running> {
-        Err(system::unavailable("Enregistrement"))
-    }
-
-    #[cfg(windows)]
     fn launch(&self) -> Result<Running> {
         let retention = Duration::from_secs(u64::from(self.config.duration_secs));
         let session = Arc::new(Session {
@@ -363,11 +358,23 @@ impl Supervisor {
                 .name("capture-video".into())
                 .spawn(move || {
                     if let Err(e) = video::run(&video) {
-                        *video.failure.lock() = Some(format!("{e:#}"));
+                        *video.failure.lock() = Some(e);
                     }
                 })?,
         );
+        self.record_sound(&session, &mut running.threads)?;
+        Ok(running)
+    }
+
+    fn record_sound(
+        &self,
+        session: &Arc<Session>,
+        threads: &mut Vec<JoinHandle<()>>,
+    ) -> Result<()> {
         let inputs = [
+            // Linux additionne les applications : l'écho d'une sortie contiendrait aussi ce que
+            // Memento y joue.
+            #[cfg(not(target_os = "linux"))]
             (
                 self.config.record_system_audio,
                 AudioInput::System,
@@ -379,28 +386,28 @@ impl Supervisor {
             if !enabled {
                 continue;
             }
-            let audio = Arc::clone(&session);
+            let audio = Arc::clone(session);
             let take = Take {
                 input,
                 track,
                 warning: Some(index),
                 stop: Arc::new(AtomicBool::new(false)),
             };
-            running.threads.push(
+            threads.push(
                 std::thread::Builder::new()
                     .name("capture-audio".into())
                     .spawn(move || loopback::run(&audio, &take))?,
             );
         }
         if self.config.record_system_audio {
-            let apps = Arc::clone(&session);
-            running.threads.push(
+            let apps = Arc::clone(session);
+            threads.push(
                 std::thread::Builder::new()
                     .name("capture-apps".into())
                     .spawn(move || stems::run(&apps))?,
             );
         }
-        Ok(running)
+        Ok(())
     }
 
     fn stop(&mut self) {
@@ -550,7 +557,7 @@ impl Supervisor {
         let failure = session.failure.lock().take();
         if let Some(failure) = failure {
             self.stop();
-            self.fail(failure);
+            self.fail(&failure);
             (self.wake)();
             return;
         }
@@ -587,6 +594,17 @@ impl Supervisor {
     }
 }
 
+/// L'utilisateur a refusé : réessayer lui redemanderait sans fin.
+fn is_final(reason: &anyhow::Error) -> bool {
+    #[cfg(target_os = "linux")]
+    return reason.is::<system::portal::Declined>();
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = reason;
+        false
+    }
+}
+
 /// Dort jusqu'à `deadline` si elle est à venir.
 pub(crate) fn sleep_until(deadline: Instant) {
     let now = Instant::now();
@@ -595,13 +613,10 @@ pub(crate) fn sleep_until(deadline: Instant) {
     }
 }
 
-#[cfg(all(test, windows))]
+#[cfg(all(test, not(target_os = "macos")))]
 mod tests {
     use std::io::{BufRead, BufReader};
     use std::process::{Child, Command as Program, Stdio};
-
-    use windows::Win32::UI::WindowsAndMessaging::*;
-    use windows::core::{HSTRING, w};
 
     use super::*;
     use crate::config::{Quality, Resolution};
@@ -647,9 +662,40 @@ mod tests {
         }
     }
 
+    /// Met une fenêtre au premier plan, sans jamais prendre le focus de l'utilisateur.
+    #[cfg(windows)]
+    fn front(window: isize) {
+        sources::PRETENDED_FRONT.store(window, Ordering::Relaxed);
+    }
+
+    /// L'essai tient le rôle du gestionnaire de fenêtres, absent de son serveur X.
+    #[cfg(target_os = "linux")]
+    fn front(window: isize) {
+        use x11rb::protocol::xproto::{AtomEnum, PropMode};
+        use x11rb::wrapper::ConnectionExt as _;
+        let desk = system::x11::Desk::shared().expect("serveur X");
+        let (kind, property) = (AtomEnum::WINDOW, desk.atoms._NET_ACTIVE_WINDOW);
+        let set = desk.conn.change_property32(
+            PropMode::REPLACE,
+            desk.root,
+            property,
+            kind,
+            &[window as u32],
+        );
+        set.expect("question").check().expect("premier plan");
+    }
+
     #[test]
     #[ignore = "lancé par a_game_starts_and_stops_the_buffer"]
     fn a_fake_game() {
+        // Ne survit pas à un essai interrompu.
+        fake_game(Instant::now() + Duration::from_secs(90));
+    }
+
+    #[cfg(windows)]
+    fn fake_game(end: Instant) {
+        use ::windows::Win32::UI::WindowsAndMessaging::*;
+        use ::windows::core::{HSTRING, w};
         // SAFETY: fenêtre d'une classe de Windows, dont ce thread traite les messages.
         unsafe {
             let window = CreateWindowExW(
@@ -670,8 +716,6 @@ mod tests {
             let behind = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW;
             SetWindowPos(window, Some(HWND_BOTTOM), 0, 0, 0, 0, behind).expect("affichage");
             println!("\nfenêtre={}", window.0 as isize);
-            // Ne survit pas à un essai interrompu.
-            let end = Instant::now() + Duration::from_secs(90);
             let mut message = MSG::default();
             while Instant::now() < end {
                 while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
@@ -679,6 +723,49 @@ mod tests {
                 }
                 std::thread::sleep(Duration::from_millis(15));
             }
+        }
+    }
+
+    /// Fenêtre rouge, dont le haut change sans cesse.
+    #[cfg(target_os = "linux")]
+    fn fake_game(end: Instant) {
+        use x11rb::connection::Connection;
+        use x11rb::protocol::xproto::*;
+        use x11rb::wrapper::ConnectionExt as _;
+        let desk = system::x11::Desk::open().expect("serveur X");
+        let conn = &desk.conn;
+        let window = conn.generate_id().expect("numéro");
+        let look = CreateWindowAux::new().background_pixel(0xFF_0000);
+        let copy = x11rb::COPY_FROM_PARENT;
+        let class = WindowClass::INPUT_OUTPUT;
+        conn.create_window(
+            24, window, desk.root, 60, 60, 1000, 640, 0, class, copy, &look,
+        )
+        .expect("fenêtre");
+        let (title, kind) = (desk.atoms._NET_WM_NAME, desk.atoms.UTF8_STRING);
+        conn.change_property8(PropMode::REPLACE, window, title, kind, TITLE.as_bytes())
+            .expect("titre");
+        conn.map_window(window).expect("affichage");
+        let brush = conn.generate_id().expect("numéro");
+        conn.create_gc(brush, window, &CreateGCAux::new())
+            .expect("pinceau");
+        conn.sync().expect("serveur X");
+        println!("\nfenêtre={window}");
+        let mut color = 0u32;
+        while Instant::now() < end {
+            color = color.wrapping_add(0x10_2030) & 0xFF_FFFF;
+            conn.change_gc(brush, &ChangeGCAux::new().foreground(color))
+                .expect("couleur");
+            let band = Rectangle {
+                x: 0,
+                y: 0,
+                width: 1000,
+                height: 100,
+            };
+            conn.poly_fill_rectangle(window, brush, &[band])
+                .expect("dessin");
+            conn.flush().expect("serveur X");
+            std::thread::sleep(Duration::from_millis(15));
         }
     }
 
@@ -702,7 +789,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "demande une carte graphique et MEMENTO_DATA_DIR"]
+    #[ignore = "demande MEMENTO_DATA_DIR, et sous Linux un serveur X à part"]
     fn a_game_starts_and_stops_the_buffer() {
         let data = PathBuf::from(std::env::var_os("MEMENTO_DATA_DIR").expect("MEMENTO_DATA_DIR"));
         let mut config = CaptureConfig {
@@ -717,11 +804,11 @@ mod tests {
             ..CaptureConfig::default()
         };
         assert_eq!(config.source, Source::Auto);
-        let front = |window| sources::PRETENDED_FRONT.store(window, Ordering::Relaxed);
+        front(0);
         let replay = Replay::spawn(config.clone(), Roster::default(), || {}).expect("replay");
         let live = || match replay.status().state {
             State::Running(live) => Some(live),
-            State::Failed(reason) => panic!("{reason}"),
+            State::Failed { reason, .. } => panic!("{reason}"),
             _ => None,
         };
         let waiting = || replay.status().state == State::Waiting;
@@ -752,8 +839,10 @@ mod tests {
             live().is_some_and(|live| live.fps == 60)
         });
         std::thread::sleep(Duration::from_secs(2));
-        let Event::Saved { path, duration } = clip(&replay) else {
-            panic!("clip refusé");
+        let (path, duration) = match clip(&replay) {
+            Event::Saved { path, duration } => (path, duration),
+            Event::SaveFailed(reason) => panic!("clip refusé : {reason}"),
+            Event::NothingToSave => panic!("tampon vide"),
         };
         println!("{} · {duration:?}", path.display());
         assert!(
@@ -777,5 +866,188 @@ mod tests {
         };
         replay.configure(config);
         wait_for("un écran démarre aussitôt", 10, || live().is_some());
+    }
+
+    /// Demande aussi le serveur de son préparé par `installeurs/essai-linux-son.sh`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "demande MEMENTO_DATA_DIR, un serveur X et un serveur de son à part"]
+    fn a_clip_keeps_the_sound_of_each_channel() {
+        use crate::audio::{MixPlan, Mixer, note_at};
+        use crate::config::{AppRule, ChannelId, Config};
+        use crate::media::mp4::{Kind, Movie};
+        use crate::media::picture::Film;
+        use crate::media::sound::Stream;
+        use crate::system::TICKS_PER_SECOND;
+
+        let data = PathBuf::from(std::env::var_os("MEMENTO_DATA_DIR").expect("MEMENTO_DATA_DIR"));
+        let mut config = Config::default();
+        for (name, channel) in [
+            ("jeu-essai", ChannelId::GAME),
+            ("musique", ChannelId::MEDIA),
+        ] {
+            let rule = AppRule {
+                channel: Some(channel),
+                trim: 1.0,
+                routed: None,
+            };
+            config.apps.insert(name.to_owned(), rule);
+        }
+        let media = config.channel_mut(ChannelId::MEDIA).expect("canal");
+        (media.effects.boost, media.effects.boost_gain) = (true, 6.0);
+        config.capture = CaptureConfig {
+            resolution: Resolution::P720,
+            fps: 60,
+            record_system_audio: true,
+            record_mic: true,
+            chime: false,
+            overlay: false,
+            clips_dir: data.join("sons"),
+            ..CaptureConfig::default()
+        };
+        let _sounds = [
+            note_at(440.0, 0.3, "jeu-essai", None),
+            note_at(550.0, 0.2, "musique", None),
+            note_at(330.0, 0.1, "voix", Some("salle")),
+        ];
+        std::thread::sleep(Duration::from_secs(3));
+        let mixer = Mixer::spawn(MixPlan::from_config(&config)).expect("mixeur");
+        std::thread::sleep(Duration::from_secs(2));
+
+        let game = FakeGame::open(&data);
+        front(game.window);
+        let replay = Replay::spawn(config.capture.clone(), mixer.roster(), || {}).expect("replay");
+        replay.start();
+        wait_for("démarrage", 10, || {
+            matches!(replay.status().state, State::Running(_))
+        });
+        std::thread::sleep(Duration::from_secs(8));
+        assert_eq!(replay.status().audio_warning, None);
+        let Event::Saved { path, duration } = clip(&replay) else {
+            panic!("clip refusé");
+        };
+        println!("{} · {duration:?}", path.display());
+
+        let movie = Movie::open(&path).expect("clip");
+        let mut levels = std::collections::BTreeMap::new();
+        for track in movie.audio() {
+            let mut stream = Stream::open(&path, track).expect("piste");
+            // Passé le démarrage : la note doit couler sans trou ni saut.
+            stream.seek(2 * TICKS_PER_SECOND).expect("départ");
+            let mut sound = vec![0i16; 2 * 48_000 * 4];
+            stream.read(&mut sound).expect("son");
+            let left: Vec<f32> = sound
+                .iter()
+                .step_by(2)
+                .map(|s| f32::from(*s) / 32768.0)
+                .collect();
+            let peaks = left
+                .chunks(480)
+                .map(|b| b.iter().fold(0f32, |m, s| m.max(s.abs())));
+            let (low, high) = peaks.fold((1f32, 0f32), |(a, b), p| (a.min(p), b.max(p)));
+            // Une note pure ne bouge jamais plus vite que sa pente.
+            let slope = left
+                .windows(2)
+                .map(|w| (w[1] - w[0]).abs())
+                .fold(0.0, f32::max);
+            let steepest = high * std::f32::consts::TAU * 550.0 / 48_000.0;
+            println!(
+                "{} : {low:.3} à {high:.3}, saut {:.2}",
+                track.name,
+                slope / steepest
+            );
+            levels.insert(track.name.clone(), (low, high, slope / steepest));
+        }
+        for (name, level) in [
+            ("Game", 0.3),
+            ("Media", 0.4),
+            ("Micro", 0.1),
+            ("Autres", 0.1),
+        ] {
+            let (low, high, jump) = levels[name];
+            assert!(
+                (low - level).abs() < 0.02 && (high - level).abs() < 0.02,
+                "{name}"
+            );
+            assert!(jump < 1.3, "{name} : son coupé");
+        }
+        assert_eq!(levels.len(), 5, "les quatre pistes et le mixage");
+        assert!(levels[crate::media::MIX_NAME].1 > 0.6);
+
+        let Kind::Video { width, height } = movie.video().expect("vidéo").kind else {
+            panic!("piste vidéo");
+        };
+        let mut film = Film::open(&path, &movie).expect("décodeur");
+        film.seek(3 * TICKS_PER_SECOND).expect("image");
+        let picture = film.picture((width, height)).expect("image");
+        // La fenêtre est rouge, sauf en haut.
+        let middle = ((picture.height * 3 / 4 * picture.width + picture.width / 2) * 4) as usize;
+        let color = &picture.rgba[middle..middle + 4];
+        println!("couleur : {color:?}");
+        assert!(color[0] > 245 && color[1] < 10 && color[2] < 10);
+    }
+
+    /// Demande un bus de session avec le vrai portail, et deux vidéos PipeWire toutes rouges.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "demande MEMENTO_DATA_DIR, MEMENTO_TEST_NODES et un bus de session à part"]
+    fn a_shared_screen_is_recorded() {
+        use crate::media::mp4::{Kind, Movie};
+        use crate::media::picture::Film;
+
+        let data = PathBuf::from(std::env::var_os("MEMENTO_DATA_DIR").expect("MEMENTO_DATA_DIR"));
+        let nodes = std::env::var("MEMENTO_TEST_NODES").expect("MEMENTO_TEST_NODES");
+        let nodes = nodes.split_whitespace().map(|n| n.parse().expect("nombre"));
+        let desktop = system::portal::tests::Desktop::open(nodes.collect());
+        assert!(
+            desktop.wait_for("org.freedesktop.portal.ScreenCast"),
+            "portail absent"
+        );
+        let monitors = list_monitors();
+        println!("{monitors:?}");
+        let config = CaptureConfig {
+            source: Source::Monitor {
+                device: monitors[0].device.clone(),
+            },
+            resolution: Resolution::P720,
+            fps: 60,
+            record_system_audio: false,
+            record_mic: false,
+            chime: false,
+            overlay: false,
+            clips_dir: data.join("wayland"),
+            ..CaptureConfig::default()
+        };
+        // La seconde fois, l'accord déjà donné ressert.
+        for again in [false, true] {
+            let replay = Replay::spawn(config.clone(), Roster::default(), || {}).expect("replay");
+            replay.start();
+            wait_for("démarrage", 20, || match replay.status().state {
+                State::Running(live) => {
+                    println!("{live:?}");
+                    true
+                }
+                State::Failed { reason, .. } => panic!("{reason}"),
+                _ => false,
+            });
+            assert_eq!(desktop.remembered(), again);
+            std::thread::sleep(Duration::from_secs(3));
+            let Event::Saved { path, duration } = clip(&replay) else {
+                panic!("clip refusé");
+            };
+            println!("{} · {duration:?}", path.display());
+            assert!(duration > Duration::from_secs(2));
+            let movie = Movie::open(&path).expect("clip");
+            let Kind::Video { width, height } = movie.video().expect("vidéo").kind else {
+                panic!("piste vidéo");
+            };
+            let mut film = Film::open(&path, &movie).expect("décodeur");
+            film.seek(0).expect("image");
+            let picture = film.picture((width, height)).expect("image");
+            let middle = ((height / 2 * width + width / 2) * 4) as usize;
+            let color = &picture.rgba[middle..middle + 4];
+            println!("{width} x {height}, couleur : {color:?}");
+            assert!(color[0] > 245 && color[1] < 10 && color[2] < 10);
+        }
     }
 }

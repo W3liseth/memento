@@ -134,14 +134,19 @@ fn interleave(
     });
     let mut sounds = Vec::with_capacity(streams.len());
     for (index, stream) in streams.iter().enumerate() {
-        let Packets::Start { name, config } = next(stream)? else {
+        let Packets::Start {
+            name,
+            config,
+            delay,
+        } = next(stream)?
+        else {
             bail!("piste audio sans en-tête");
         };
         let track = writer.add_track(NewTrack {
             kind: Kind::Audio,
             name,
             timescale: SAMPLE_RATE,
-            start: 0,
+            start: delay,
             entry: mp4::aac_entry(&config, SAMPLE_RATE, aac::BITRATE),
             // Les autres lecteurs ne jouent que la première piste : le mixage complet.
             enabled: index == 0,
@@ -200,7 +205,11 @@ fn next(stream: &Receiver<Result<Packets>>) -> Result<Packets> {
 
 /// Ce qu'un thread d'encodage du son envoie, dans l'ordre.
 enum Packets {
-    Start { name: String, config: Vec<u8> },
+    Start {
+        name: String,
+        config: Vec<u8>,
+        delay: i64,
+    },
     Data(Vec<Vec<u8>>),
     End,
 }
@@ -218,6 +227,7 @@ impl Sound {
         let start = Packets::Start {
             name: self.name,
             config: encoder.config.clone(),
+            delay: encoder.delay,
         };
         // Un envoi échoue si l'écriture du fichier s'est arrêtée : inutile de continuer.
         if sender.send(Ok(start)).is_err() {
@@ -274,9 +284,16 @@ fn sounds(
         }
     }
     let track = |entries: &Vec<Entry>| PcmTrack::new(entries.clone(), origin);
+    // Sans prise de tout le son du PC, comme sous Linux, le mixage additionne les applications.
+    let is_split = !takes.contains_key(&Track::System);
+    let in_mix = |track: &Track| match track {
+        Track::System | Track::Mic | Track::Processed { .. } => true,
+        Track::App { .. } => is_split,
+        Track::Video => false,
+    };
     let whole: Vec<PcmTrack> = takes
         .iter()
-        .filter(|(t, _)| matches!(t, Track::System | Track::Mic | Track::Processed { .. }))
+        .filter(|(track, _)| in_mix(track))
         .map(|(_, entries)| track(entries))
         .collect();
     if whole.is_empty() {

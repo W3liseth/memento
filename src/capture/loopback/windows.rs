@@ -1,121 +1,23 @@
-//! Capture audio : tout le son du PC, ou le micro, en PCM 48 kHz stéréo 16 bits.
+//! Prises de son sous Windows, par WASAPI.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance};
 
-use super::Session;
-use super::store::Track;
-use crate::audio::dsp::{Frame, Processor};
+use super::{AudioInput, Studio, Take, is_silent};
 use crate::audio::tap::{Ready, process_loopback};
+use crate::capture::Session;
 use crate::media::{CHANNELS, FRAME_BYTES, SAMPLE_RATE};
 use crate::system::{self, ComGuard, TICKS_PER_SECOND};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum AudioInput {
-    System,
-    Microphone,
-    /// Une application et les processus qu'elle a lancés.
-    Process(u32),
-}
-
-/// Une prise de son : d'où elle vient, où elle va, et quand l'arrêter.
-pub(super) struct Take {
-    pub input: AudioInput,
-    pub track: Track,
-    /// Case de `audio_warnings` où signaler une panne ; `None` pour rester discret.
-    pub warning: Option<usize>,
-    pub stop: Arc<AtomicBool>,
-}
-
-impl Take {
-    fn is_stopping(&self, session: &Session) -> bool {
-        session.is_stopping() || self.stop.load(Ordering::Relaxed)
-    }
-
-    fn report(&self, session: &Session, problem: Option<&anyhow::Error>) {
-        if let Some(slot) = self.warning {
-            session.audio_warnings.lock()[slot] =
-                problem.map(|e| format!("{} : {e:#}", self.input.label()));
-        }
-    }
-}
-
-impl AudioInput {
-    fn label(self) -> &'static str {
-        match self {
-            Self::System => "Son du PC",
-            Self::Microphone => "Micro",
-            Self::Process(_) => "Son d'une application",
-        }
-    }
-}
-
-/// Relance la capture après chaque coupure (casque débranché, micro changé…).
-pub(super) fn run(session: &Session, take: &Take) {
-    let _com = match ComGuard::new(COINIT_MULTITHREADED) {
-        Ok(guard) => guard,
-        Err(e) => {
-            take.report(session, Some(&e));
-            return;
-        }
-    };
-    while !take.is_stopping(session) {
-        if let Err(e) = capture(session, take) {
-            take.report(session, Some(&e));
-            let retry = Instant::now() + Duration::from_secs(1);
-            while Instant::now() < retry && !take.is_stopping(session) {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-        }
-    }
-}
-
-pub(super) fn is_silent(pcm: &[u8]) -> bool {
-    let samples = pcm.as_chunks::<2>().0.iter();
-    samples
-        .map(|b| i16::from_le_bytes(*b))
-        .all(|s| (-4..=4).contains(&s))
-}
-
-/// Effets du canal Micro, appliqués à la piste enregistrée.
-#[derive(Default)]
-struct Studio {
-    processor: Option<Processor>,
-    frames: Vec<Frame>,
-}
-
-impl Studio {
-    /// Son traité et retard qu'il a pris, ou `None` si le micro n'a pas d'effet.
-    fn run(&mut self, session: &Session, pcm: &[u8]) -> Option<(Vec<u8>, i64)> {
-        let Some(effects) = session.roster.microphone() else {
-            self.processor = None;
-            return None;
-        };
-        let processor = self.processor.get_or_insert_with(Processor::new);
-        self.frames.clear();
-        self.frames.extend(pcm.as_chunks::<4>().0.iter().map(|b| {
-            [[b[0], b[1]], [b[2], b[3]]].map(|b| f32::from(i16::from_le_bytes(b)) / 32768.0)
-        }));
-        processor.run(&mut self.frames, std::iter::once(&effects), 1.0);
-        let late = processor.latency() as i64 * TICKS_PER_SECOND / i64::from(SAMPLE_RATE);
-        Some((to_pcm(&self.frames), late))
-    }
-}
-
-pub(crate) fn to_pcm(frames: &[Frame]) -> Vec<u8> {
-    let samples = frames.iter().flatten();
-    samples
-        .flat_map(|s| ((s * 32767.0).round() as i16).to_le_bytes())
-        .collect()
+pub(super) fn prepare() -> Result<ComGuard> {
+    ComGuard::new(COINIT_MULTITHREADED)
 }
 
 /// Rend `Ok` à l'arrêt demandé ou quand le micro par défaut change.
-fn capture(session: &Session, take: &Take) -> Result<()> {
+pub(super) fn capture(session: &Session, take: &Take) -> Result<()> {
     let format = WAVEFORMATEX {
         wFormatTag: WAVE_FORMAT_PCM as u16,
         nChannels: CHANNELS as u16,
@@ -255,9 +157,13 @@ unsafe fn system_client() -> Result<IAudioClient> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::super::run;
     use super::*;
     use crate::audio::Roster;
-    use crate::capture::store::{Store, VideoFormat};
+    use crate::capture::store::{Store, Track, VideoFormat};
     use crate::config::CaptureConfig;
     use crate::effects::Effects;
 

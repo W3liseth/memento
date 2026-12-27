@@ -6,8 +6,10 @@
 //! applications sur une sortie virtuelle, que Memento écoute, traite et rejoue : voir `lane`.
 
 mod apps;
+mod ear;
 mod guard;
 mod lane;
+mod loudspeaker;
 mod pulse;
 
 use std::collections::{BTreeMap, HashMap};
@@ -29,14 +31,17 @@ use pulseaudio::protocol::{
 };
 
 use apps::Identity;
+pub(crate) use ear::{Clock, Ear};
 pub(crate) use guard::run as run_guard;
 use guard::{Guard, OWN, Return, Returns, is_own};
 use lane::{Lane, Route, Settings};
+pub(crate) use loudspeaker::Loudspeaker;
 use pulse::{Connection, Event, moved, position, property, tolerate};
 
 use super::outputs::next_output;
 use super::{
-    AudioApp, Command, Device, Endpoint, MixPlan, OWN_MICROPHONE, Shared, Snapshot, is_virtual,
+    AudioApp, Command, Device, Endpoint, MixPlan, OWN_MICROPHONE, Roster, RosterState, Shared,
+    Snapshot, Voice, is_virtual,
 };
 use crate::config::{AppRule, ChannelId};
 
@@ -59,7 +64,11 @@ const STALE: Duration = Duration::from_millis(150);
 pub(super) fn run(mut plan: MixPlan, commands: &Receiver<Command>, shared: &Shared) {
     let mut discovered = BTreeMap::new();
     loop {
-        let failure = match Worker::open(plan.clone(), std::mem::take(&mut discovered)) {
+        let failure = match Worker::open(
+            plan.clone(),
+            std::mem::take(&mut discovered),
+            shared.roster.clone(),
+        ) {
             Ok(mut worker) => {
                 let result = worker.work(commands, shared);
                 plan.clone_from(&worker.plan);
@@ -130,6 +139,7 @@ struct Slot {
 
 struct Worker {
     server: Connection,
+    roster: Roster,
     plan: MixPlan,
     /// Règles des applications vues mais absentes du plan : classement automatique.
     discovered: BTreeMap<String, AppRule>,
@@ -176,7 +186,7 @@ fn is_ours(props: &Props) -> bool {
 }
 
 impl Worker {
-    fn open(plan: MixPlan, discovered: BTreeMap<String, AppRule>) -> Result<Self> {
+    fn open(plan: MixPlan, discovered: BTreeMap<String, AppRule>, roster: Roster) -> Result<Self> {
         let mut server = Connection::open()?;
         // Restes d'un arrêt brutal de l'ordinateur ou du garde.
         guard::hand_back(&mut server, &Returns::new())?;
@@ -188,6 +198,7 @@ impl Worker {
         server.tell(protocol::Command::Subscribe(mask))?;
         Ok(Self {
             server,
+            roster,
             plan,
             discovered,
             streams: BTreeMap::new(),
@@ -781,7 +792,11 @@ impl Worker {
                     }
                 }
             }
-            let lane = Lane::start(route.clone(), settings.clone(), &label)?;
+            let channel = match key {
+                LaneKey::Channel(id) => Some((*id, self.roster.clone())),
+                LaneKey::Cable | LaneKey::Monitor => None,
+            };
+            let lane = Lane::start(route.clone(), settings.clone(), &label, channel)?;
             // Des deux canaux précédents, garder celui qui s'entend.
             let leaving = self.slots.remove(key).map(|slot| match slot.leaving {
                 Some(old) if !slot.lane.is_ready() => old,
@@ -1025,7 +1040,32 @@ impl Worker {
         tolerate(self.server.tell(order)).map(drop)
     }
 
+    /// Ce que l'enregistrement doit savoir pour séparer les pistes.
+    fn roster(&self) -> RosterState {
+        let channels = self.plan.channels.iter();
+        let voices = self.streams.iter().map(|(index, stream)| Voice {
+            pid: stream.identity.pid.unwrap_or(0),
+            channel: self
+                .rule(&stream.identity.key)
+                .channel
+                .unwrap_or(ChannelId::MASTER),
+            stream: *index,
+        });
+        let treated = self.streams.iter().filter(|(_, stream)| {
+            let mut sinks = self.sinks.iter();
+            let sink = sinks.find(|s| s.index == stream.info.sink_index);
+            sink.is_some_and(is_own)
+        });
+        RosterState {
+            names: channels.map(|c| (c.id, c.name.clone())).collect(),
+            voices: voices.collect(),
+            lanes: treated.map(|(index, _)| *index).collect(),
+            microphone: self.plan.effects(ChannelId::MIC).into_iter().next(),
+        }
+    }
+
     fn publish(&mut self, shared: &Shared) {
+        *self.roster.lock() = self.roster();
         let mut apps: BTreeMap<&str, AudioApp> = BTreeMap::new();
         let mut levels: BTreeMap<ChannelId, f32> = BTreeMap::new();
         let mut loudest = 0.0f32;
@@ -1136,7 +1176,7 @@ fn plain(name: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::io::Read;
     use std::process::{Child, Stdio};
     use std::sync::Arc;
@@ -1148,7 +1188,7 @@ mod tests {
     use crate::config::{Channel, Config};
     use crate::effects::{Band, Effects};
 
-    struct Running(Child);
+    pub(crate) struct Running(Child);
 
     impl Drop for Running {
         fn drop(&mut self) {
@@ -1165,10 +1205,19 @@ mod tests {
 
     /// Une note de 440 Hz jouée par un autre programme, qui se présente sous le nom `binary`.
     fn note(level: f32, binary: &str, output: Option<&str>) -> Running {
+        note_at(440.0, level, binary, output)
+    }
+
+    pub(crate) fn note_at(
+        frequency: f64,
+        level: f32,
+        binary: &str,
+        output: Option<&str>,
+    ) -> Running {
         let count = 48_000u32 * 90;
         let mut wave = Vec::new();
         for index in 0..count {
-            let angle = std::f64::consts::TAU * 440.0 * f64::from(index) / 48_000.0;
+            let angle = std::f64::consts::TAU * frequency * f64::from(index) / 48_000.0;
             let sample = (angle.sin() as f32 * level).to_ne_bytes();
             wave.extend_from_slice(&sample);
             wave.extend_from_slice(&sample);

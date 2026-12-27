@@ -189,8 +189,11 @@ pub fn is_probably_game(exe: &str, path: Option<&Path>) -> bool {
 
 /// Programme installé avec les jeux : c'en est un même dans une fenêtre ordinaire.
 pub fn is_installed_game(exe: &str, path: &Path) -> bool {
-    classify(exe, Some(path)) == Some(ChannelId::GAME)
-        && !COMPANIONS.iter().any(|word| exe.contains(word))
+    classify(exe, Some(path)) == Some(ChannelId::GAME) && !is_companion(exe)
+}
+
+pub fn is_companion(exe: &str) -> bool {
+    COMPANIONS.iter().any(|word| exe.contains(word))
 }
 
 #[cfg(test)]

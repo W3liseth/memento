@@ -63,7 +63,7 @@ impl App {
             Action::Clip => (self.config.output_hotkey, "changer de sortie"),
             Action::NextOutput => (Some(self.config.capture.hotkey), "clipper"),
         };
-        match hotkey::pressed_combination() {
+        match hotkey::pressed_combination(ui.ctx()) {
             None => entry.armed = true,
             Some(_) if !entry.armed => {}
             Some(pressed) if pressed.vk == ESCAPE => self.recording_hotkey = None,

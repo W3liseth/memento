@@ -83,8 +83,11 @@ impl App {
                     let source = Source::Monitor {
                         device: monitor.device.clone(),
                     };
-                    let label =
-                        format!("{} · {}×{}", monitor.label(), monitor.width, monitor.height);
+                    let label = if monitor.is_chooser() {
+                        "Choisir un écran ou une fenêtre…".to_owned()
+                    } else {
+                        format!("{} · {}×{}", monitor.label(), monitor.width, monitor.height)
+                    };
                     choice(ui, source, label);
                 }
                 caption(ui, "Fenêtres");
@@ -107,8 +110,24 @@ impl App {
             });
         });
         if let Some(source) = picked {
-            self.config.capture.source = source;
+            self.pick_source(source);
         }
+    }
+
+    fn pick_source(&mut self, source: Source) {
+        #[cfg(target_os = "linux")]
+        if let Source::Monitor { device } = &source
+            && let Some(monitor) = self.monitors.iter().find(|m| m.device == *device)
+            && monitor.is_chooser()
+        {
+            // Le système garde le dernier choix : le demander à nouveau, c'est vouloir en changer.
+            crate::capture::forget_choice();
+            if self.config.capture.source == source && self.replay_on {
+                self.replay.stop();
+                self.replay.start();
+            }
+        }
+        self.config.capture.source = source;
     }
 
     fn duration_menu(&mut self, ui: &mut Ui) {

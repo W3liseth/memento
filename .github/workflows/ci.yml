@@ -73,6 +73,12 @@ jobs:
             !target/installeurs
           key: ${{ matrix.os }}-${{ env.RUST }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: ${{ matrix.os }}-${{ env.RUST }}-
+      - name: Bibliothèques Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          # nasm : sans lui, l'encodeur de secours est trois fois plus lent.
+          sudo apt-get install -qy --no-install-recommends nasm
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
@@ -82,9 +88,13 @@ jobs:
       - name: Essai du mixage Linux
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update -q
           sudo apt-get install -qy --no-install-recommends dbus pipewire pipewire-pulse pulseaudio pulseaudio-utils wireplumber
           bash installeurs/essai-linux-son.sh
+      - name: Essai des clips Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -qy --no-install-recommends gstreamer1.0-pipewire gstreamer1.0-plugins-base gstreamer1.0-tools pipewire-bin xauth xdg-desktop-portal xvfb
+          bash installeurs/essai-linux-clips.sh
 
       - name: Programme
         run: |

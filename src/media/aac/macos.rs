@@ -1,4 +1,4 @@
-//! macOS et Linux : aucun codec pour l'instant.
+//! macOS : aucun codec pour l'instant.
 
 use std::convert::Infallible;
 
@@ -9,6 +9,7 @@ use crate::system::unavailable;
 /// N'existe jamais : `new` échoue toujours.
 pub(crate) struct Encoder {
     pub config: Vec<u8>,
+    pub delay: i64,
     never: Infallible,
 }
 

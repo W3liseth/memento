@@ -24,6 +24,11 @@ use crate::media::player::{Event, Info, Player, STRIP, Survey};
 use crate::media::{MIX_NAME, OTHERS_NAME};
 use crate::system::{self, TICKS_PER_SECOND};
 
+const OPEN_ELSEWHERE: &str = if cfg!(windows) {
+    "Ouvrir avec le lecteur de Windows"
+} else {
+    "Ouvrir avec le lecteur du bureau"
+};
 const INFO_HEIGHT: f32 = 52.0;
 const TRANSPORT_HEIGHT: f32 = 60.0;
 const RULER_HEIGHT: f32 = 24.0;
@@ -659,11 +664,6 @@ struct Label {
 
 impl App {
     pub(super) fn open_clip(&mut self, ctx: &egui::Context, path: &Path) {
-        // Le lecteur intégré décode avec Windows ; ailleurs, celui du bureau prend le relais.
-        if cfg!(not(windows)) {
-            self.library.open(path);
-            return;
-        }
         let known = self.clips.iter().flatten().find(|c| c.path == path);
         let clip = known.cloned().unwrap_or_else(|| Clip::at(path));
         let fullscreen = self.editor.as_ref().is_some_and(|e| e.fullscreen);
@@ -936,7 +936,7 @@ impl App {
             theme::menu(ui);
             for (label, choice) in [
                 ("Montrer dans l'explorateur", Action::Reveal),
-                ("Ouvrir avec le lecteur de Windows", Action::OpenElsewhere),
+                (OPEN_ELSEWHERE, Action::OpenElsewhere),
                 ("Mettre à la corbeille", Action::Trash),
             ] {
                 if ui.button(label).clicked() {
@@ -1132,7 +1132,7 @@ fn unreadable(ui: &mut Ui, rect: Rect, reason: &str) -> Option<Action> {
             ui.label(egui::RichText::new("Lecture impossible ici").font(theme::display(20.0)));
             ui.label(egui::RichText::new(reason).color(muted()));
             ui.add_space(10.0);
-            let label = "Ouvrir avec le lecteur de Windows";
+            let label = OPEN_ELSEWHERE;
             widgets::button(ui, Some(icons::ARROW_SQUARE_OUT), label)
                 .clicked()
                 .then_some(Action::OpenElsewhere)

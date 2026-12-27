@@ -35,13 +35,15 @@ use std::thread::JoinHandle;
 use anyhow::{Context, Result};
 use parking_lot::Mutex;
 
-pub use classify::{classify, is_installed_game, is_probably_game};
+pub use classify::{classify, is_companion, is_installed_game, is_probably_game};
 #[cfg(windows)]
 pub(crate) use guard::run as run_guard;
 #[cfg(target_os = "linux")]
 use linux as worker;
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use linux::tests::note_at;
 #[cfg(target_os = "linux")]
-pub(crate) use linux::run_guard;
+pub(crate) use linux::{Clock, Ear, Loudspeaker, run_guard};
 #[cfg(target_os = "macos")]
 use macos as worker;
 #[cfg(target_os = "macos")]
@@ -96,6 +98,9 @@ pub struct Snapshot {
 pub(crate) struct Voice {
     pub pid: u32,
     pub channel: ChannelId,
+    /// Numéro de ce son chez le serveur de son.
+    #[cfg(target_os = "linux")]
+    pub stream: u32,
 }
 
 /// Ce que l'enregistrement doit savoir du mixeur pour séparer les pistes.
@@ -103,7 +108,7 @@ pub(crate) struct Voice {
 pub(crate) struct RosterState {
     pub names: Vec<(ChannelId, String)>,
     pub voices: Vec<Voice>,
-    /// Processus dont le son passe par les effets de Memento.
+    /// Processus dont le son passe par les effets de Memento ; sous Linux, numéros de ces sons.
     pub lanes: BTreeSet<u32>,
     /// Effets à appliquer au micro enregistré.
     pub microphone: Option<Effects>,
@@ -112,6 +117,7 @@ pub(crate) struct RosterState {
 /// Son d'une application après les effets de son canal.
 pub(crate) struct Processed {
     pub channel: ChannelId,
+    /// Zéro quand le canal est traité d'un bloc.
     pub pid: u32,
     /// Instant où l'application l'a joué, en unités de 100 ns.
     pub time: i64,

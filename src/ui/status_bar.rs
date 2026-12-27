@@ -60,9 +60,9 @@ impl App {
                 ),
                 TEXT,
             ),
-            State::Failed(reason) => (
+            State::Failed { reason, retry } => (
                 "Tampon arrêté".to_owned(),
-                if cfg!(windows) {
+                if *retry {
                     format!("{reason} · nouvel essai automatique")
                 } else {
                     reason.clone()

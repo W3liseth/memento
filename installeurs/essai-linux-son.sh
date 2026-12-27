@@ -11,7 +11,9 @@ start_server() {
     XDG_RUNTIME_DIR=$(mktemp -d)
     export XDG_RUNTIME_DIR XDG_CONFIG_HOME="$XDG_RUNTIME_DIR/config" XDG_STATE_HOME="$XDG_RUNTIME_DIR/state"
     export PULSE_COOKIE="$XDG_RUNTIME_DIR/cookie"
-    unset PULSE_SERVER PULSE_RUNTIME_PATH DBUS_SESSION_BUS_ADDRESS DISPLAY WAYLAND_DISPLAY
+    # Demandé exprès : si ce serveur ne démarre pas, aucun autre ne le remplace.
+    export PULSE_SERVER="unix:$XDG_RUNTIME_DIR/pulse/native"
+    unset PULSE_RUNTIME_PATH DBUS_SESSION_BUS_ADDRESS DISPLAY WAYLAND_DISPLAY
     mkdir -p "$XDG_CONFIG_HOME" "$XDG_STATE_HOME"
     trap 'kill $(jobs -p) 2> /dev/null || true; wait 2> /dev/null || true; rm -rf "$XDG_RUNTIME_DIR"' EXIT
     if [ "$1" = pipewire ]; then
@@ -100,8 +102,16 @@ JSON
 fi
 
 if [ $# -gt 0 ]; then
-    # Un seul essai : serveur, programme des tests, nom du test.
+    # Un seul essai : serveur, programme des tests, nom du test. Ou serveur, puis une commande
+    # à lancer sur l'écran virtuel.
+    screen=${DISPLAY:-}
     start_server "$1"
+    if [ "$2" = -- ]; then
+        shift 2
+        if [ -n "$screen" ]; then export DISPLAY="$screen"; fi
+        "$@"
+        exit
+    fi
     # Sans le mot de passe du serveur, l'identité de l'utilisateur doit suffire.
     if [ "$1" = pulseaudio-lie ]; then rm -f "$PULSE_COOKIE" "$XDG_CONFIG_HOME/pulse/cookie"; fi
     timeout 100 "$2" --ignored --exact --nocapture "audio::linux::tests::$3"

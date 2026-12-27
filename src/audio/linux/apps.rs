@@ -1,10 +1,11 @@
 //! Application à laquelle appartient un son, d'après ce qu'elle dit au serveur de son.
 
 use std::ffi::CStr;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use crate::audio::classify;
 use crate::config::ChannelId;
+use crate::system::Process;
 
 /// Clé commune avec Windows et macOS.
 const SYSTEM_SOUNDS: &str = "sons-systeme";
@@ -31,6 +32,8 @@ pub(super) struct Identity {
     pub key: String,
     pub name: String,
     pub path: Option<PathBuf>,
+    /// Processus, tel que l'application le dit.
+    pub pid: Option<u32>,
     /// Lancé par Steam comme un jeu.
     game: bool,
 }
@@ -44,6 +47,7 @@ impl Identity {
                 key: SYSTEM_SOUNDS.to_owned(),
                 name: "Sons système".to_owned(),
                 path: None,
+                pid: None,
                 game: false,
             };
         }
@@ -51,7 +55,10 @@ impl Identity {
         let binary = property(c"application.process.binary");
         let pid = property(c"application.process.id").and_then(|pid| pid.parse::<u32>().ok());
         let process = pid.map(Process::of).unwrap_or_default();
-        Self::from(said.as_deref(), binary.as_deref(), process)
+        Self {
+            pid,
+            ..Self::from(said.as_deref(), binary.as_deref(), process)
+        }
     }
 
     fn from(said: Option<&str>, binary: Option<&str>, process: Process) -> Self {
@@ -90,6 +97,7 @@ impl Identity {
             name,
             game: process.game && known.is_some(),
             path: known,
+            pid: None,
         }
     }
 
@@ -113,43 +121,6 @@ fn title(program: &str) -> String {
     letters.next().map_or_else(String::new, |first| {
         first.to_uppercase().chain(letters).collect()
     })
-}
-
-#[derive(Default)]
-struct Process {
-    path: Option<PathBuf>,
-    game: bool,
-}
-
-impl Process {
-    fn of(pid: u32) -> Self {
-        let folder = Path::new("/proc").join(pid.to_string());
-        let program = std::fs::read_link(folder.join("exe")).ok();
-        let words = std::fs::read(folder.join("cmdline")).unwrap_or_default();
-        let first = words.split(|b| *b == 0).next().unwrap_or_default();
-        let first = String::from_utf8_lossy(first).into_owned();
-        // Sous Wine, le vrai programme est le premier mot : « Z:\jeux\Hades.exe ».
-        let path = if first.to_lowercase().ends_with(".exe") {
-            Some(PathBuf::from(first))
-        } else {
-            program
-        };
-        let launcher = path.as_ref().and_then(|p| p.file_name()).is_some_and(|n| {
-            let name = n.to_string_lossy().to_lowercase();
-            name.starts_with("steam") || name.starts_with("pressure-vessel")
-        });
-        // Steam numérote les jeux qu'il lance.
-        let around = std::fs::read(folder.join("environ")).unwrap_or_default();
-        let numbered = around.split(|b| *b == 0).any(|variable| {
-            variable
-                .strip_prefix(b"SteamAppId=")
-                .is_some_and(|id| !id.is_empty() && id != b"0")
-        });
-        Self {
-            path,
-            game: numbered && !launcher,
-        }
-    }
 }
 
 #[cfg(test)]

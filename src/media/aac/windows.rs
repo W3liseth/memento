@@ -109,6 +109,8 @@ impl Codec {
 pub(crate) struct Encoder {
     codec: Codec,
     pub config: Vec<u8>,
+    /// Trames de silence ajoutées au début : l'encodeur de Windows et son décodeur n'en comptent pas.
+    pub delay: i64,
 }
 
 impl Encoder {
@@ -125,6 +127,7 @@ impl Encoder {
             Ok(Self {
                 codec,
                 config: blob.split_off(WAVE_INFO_TAIL),
+                delay: 0,
             })
         }
     }
@@ -226,51 +229,5 @@ pub(crate) fn sample_from(data: &[u8], time: i64, duration: i64) -> Result<IMFSa
         sample.SetSampleTime(time)?;
         sample.SetSampleDuration(duration)?;
         Ok(sample)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::system::MediaSession;
-
-    /// Un clic à l'instant 48 000 doit ressortir à ce même instant : aucun retard à compenser.
-    #[test]
-    fn a_click_keeps_its_place_through_the_codec() {
-        let _codecs = MediaSession::start().expect("codecs");
-        const CLICK: usize = 48_000;
-        let mut pcm = vec![0i16; 2 * CLICK * 2];
-        for frame in CLICK..CLICK + 8 {
-            pcm[frame * 2] = 25_000;
-            pcm[frame * 2 + 1] = 25_000;
-        }
-        let mut encoder = Encoder::new().expect("encodeur");
-        let mut packets: Vec<Vec<u8>> = Vec::new();
-        for part in pcm.chunks(4800 * 2) {
-            encoder
-                .push(part, &mut |p| packets.push(p.to_vec()))
-                .expect("encodage");
-        }
-        encoder
-            .finish(&mut |p| packets.push(p.to_vec()))
-            .expect("fin");
-
-        let mut decoder = Decoder::new(&encoder.config).expect("décodeur");
-        let mut heard = Vec::new();
-        for packet in &packets {
-            decoder.decode(packet, &mut heard).expect("décodage");
-        }
-        decoder.finish(&mut heard).expect("fin");
-        println!("{} paquets, {} trames", packets.len(), heard.len() / 2);
-        let loudest = heard
-            .iter()
-            .step_by(2)
-            .enumerate()
-            .max_by_key(|(_, s)| s.unsigned_abs())
-            .map(|(i, _)| i as i64)
-            .expect("son");
-        let offset = loudest - CLICK as i64;
-        assert!((0..8).contains(&offset), "décalage de {offset} trames");
-        assert_eq!(heard.len() / 2, packets.len() * AAC_FRAME);
     }
 }

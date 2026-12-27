@@ -89,7 +89,7 @@ pub(crate) fn save(
             kind: super::mp4::Kind::Audio,
             name: MIX_NAME.to_owned(),
             timescale: SAMPLE_RATE,
-            start: frames(cut.from - copy_from),
+            start: frames(cut.from - copy_from) + packets.delay,
             entry: aac_entry(&packets.config, SAMPLE_RATE, aac::BITRATE),
             enabled: true,
         });
@@ -175,6 +175,7 @@ fn audio_range(track: &Track, from: i64, to: i64) -> Option<(usize, usize)> {
 
 struct Packets {
     config: Vec<u8>,
+    delay: i64,
     data: Vec<Vec<u8>>,
 }
 
@@ -193,7 +194,8 @@ fn mix(source: &Path, movie: &Movie, cut: &Cut, from: i64) -> Result<Packets> {
     }
     encoder.finish(&mut |p| data.push(p.to_vec()))?;
     Ok(Packets {
-        config: encoder.config,
+        config: encoder.config.clone(),
+        delay: encoder.delay,
         data,
     })
 }

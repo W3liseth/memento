@@ -1,12 +1,20 @@
 //! Petits utilitaires système partagés par les moteurs et l'interface.
 
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub(crate) mod portal;
 #[cfg(unix)]
 mod unix;
 #[cfg(windows)]
 mod windows;
+#[cfg(target_os = "linux")]
+pub(crate) mod x11;
 
 use std::path::{Path, PathBuf};
 
+#[cfg(target_os = "linux")]
+pub(crate) use linux::Process;
 #[cfg(unix)]
 use unix as os;
 #[cfg(windows)]

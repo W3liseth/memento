@@ -1,11 +1,15 @@
 //! Sortie audio du lecteur.
 
-#[cfg(unix)]
-mod unix;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(windows)]
 mod windows;
 
-#[cfg(unix)]
-pub(super) use self::unix::play;
+#[cfg(target_os = "linux")]
+pub(super) use self::linux::play;
+#[cfg(target_os = "macos")]
+pub(super) use self::macos::play;
 #[cfg(windows)]
 pub(super) use self::windows::play;

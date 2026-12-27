@@ -13,20 +13,14 @@ use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Variant::VARIANT;
 use windows::core::{GUID, Interface, PWSTR};
 
-use super::nal::contains_idr;
-use super::store::VideoFormat;
+use super::{Encoded, Sink};
+use crate::capture::nal::contains_idr;
+use crate::capture::store::VideoFormat;
 use crate::system;
 
 const DRAIN_GRACE: Duration = Duration::from_millis(50);
 /// Au-delà, le pilote est bloqué : mieux vaut fermer que figer l'application.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
-
-pub(super) struct Encoded<'a> {
-    pub data: &'a [u8],
-    pub time: i64,
-    pub duration: i64,
-    pub key: bool,
-}
 
 enum Mode {
     /// Transformation asynchrone alimentée par des textures.
@@ -120,7 +114,7 @@ impl Encoder {
     }
 
     /// Relève les événements de l'encodeur et transmet les images terminées.
-    pub fn pump(&mut self, sink: &mut dyn FnMut(Encoded<'_>) -> Result<()>) -> Result<()> {
+    pub fn pump(&mut self, sink: &mut Sink<'_>) -> Result<()> {
         let Mode::Hardware { events } = &self.mode else {
             return Ok(());
         };
@@ -158,7 +152,7 @@ impl Encoder {
         texture: &ID3D11Texture2D,
         time: i64,
         duration: i64,
-        sink: &mut dyn FnMut(Encoded<'_>) -> Result<()>,
+        sink: &mut Sink<'_>,
     ) -> Result<()> {
         // SAFETY: la texture reste vivante via le tampon, et n'est pas réécrite avant la sortie.
         unsafe {
@@ -189,7 +183,7 @@ impl Encoder {
     }
 
     /// Rend `false` quand l'encodeur attend d'autres images.
-    fn take_output(&mut self, sink: &mut dyn FnMut(Encoded<'_>) -> Result<()>) -> Result<bool> {
+    fn take_output(&mut self, sink: &mut Sink<'_>) -> Result<bool> {
         // SAFETY: les champs ManuallyDrop sont repris dans tous les cas avant de sortir.
         unsafe {
             let mut output = MFT_OUTPUT_DATA_BUFFER::default();

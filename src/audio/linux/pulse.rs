@@ -38,7 +38,8 @@ pub(super) struct Connection {
     waiting: VecDeque<Event>,
 }
 
-/// Prises du serveur, de la plus précise à la plus courante.
+/// Prises du serveur, de la plus précise à la plus courante. Un serveur demandé exprès n'est
+/// jamais remplacé par un autre.
 fn sockets() -> Vec<PathBuf> {
     let mut found = Vec::new();
     if let Ok(servers) = std::env::var("PULSE_SERVER") {
@@ -49,6 +50,9 @@ fn sockets() -> Vec<PathBuf> {
             if path.starts_with('/') {
                 found.push(PathBuf::from(path));
             }
+        }
+        if !found.is_empty() {
+            return found;
         }
     }
     if let Some(folder) = std::env::var_os("PULSE_RUNTIME_PATH") {

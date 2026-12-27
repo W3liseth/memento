@@ -17,14 +17,18 @@ use pulseaudio::protocol::{
     PlaybackStreamParams, Prop, Props, RecordStreamParams, SampleFormat, SampleSpec,
 };
 
+use super::ear::Clock;
 use super::pulse::{Connection, Event};
 use crate::audio::dsp::{self, Drift, Frame, Processor};
+use crate::audio::{Processed, Roster};
+use crate::config::ChannelId;
 use crate::effects::Effects;
 use crate::media::SAMPLE_RATE;
+use crate::system::TICKS_PER_SECOND;
 
-const FRAME: usize = size_of::<Frame>();
+pub(super) const FRAME: usize = size_of::<Frame>();
 /// 10 ms : la taille des blocs demandés à la source.
-const BLOCK: usize = 480;
+pub(super) const BLOCK: usize = 480;
 /// Au bout de ce silence, la sortie est rendue et peut se mettre en veille.
 const QUIET: Duration = Duration::from_secs(5);
 
@@ -59,8 +63,14 @@ pub(super) struct Lane {
 }
 
 impl Lane {
-    /// `name` est ce que montre le mélangeur du bureau.
-    pub fn start(route: Route, settings: Settings, name: &str) -> Result<Self> {
+    /// `name` est ce que montre le mélangeur du bureau. Le son traité de `channel` est aussi donné
+    /// à l'enregistrement.
+    pub fn start(
+        route: Route,
+        settings: Settings,
+        name: &str,
+        channel: Option<(ChannelId, Roster)>,
+    ) -> Result<Self> {
         let shared = Arc::new(Shared {
             settings: Mutex::new(settings.clone()),
             ..Shared::default()
@@ -70,7 +80,7 @@ impl Lane {
         let thread = std::thread::Builder::new()
             .name("effets".into())
             .spawn(move || {
-                let result = play(&wanted, &inner, &name);
+                let result = play(&wanted, &inner, &name, channel.as_ref());
                 inner.ready.store(false, Ordering::Release);
                 if let Err(e) = result {
                     *inner.failure.lock() = Some(format!("{e:#}"));
@@ -120,7 +130,7 @@ impl Drop for Lane {
 }
 
 /// Stéréo 48 kHz en virgule flottante : le format des effets.
-fn format() -> SampleSpec {
+pub(super) fn format() -> SampleSpec {
     SampleSpec {
         format: if cfg!(target_endian = "little") {
             SampleFormat::Float32Le
@@ -132,7 +142,7 @@ fn format() -> SampleSpec {
     }
 }
 
-fn bytes(frames: usize) -> u32 {
+pub(super) fn bytes(frames: usize) -> u32 {
     (frames * FRAME) as u32
 }
 
@@ -145,7 +155,12 @@ fn raise_priority() {
     };
 }
 
-fn play(route: &Route, shared: &Shared, name: &str) -> Result<()> {
+fn play(
+    route: &Route,
+    shared: &Shared,
+    name: &str,
+    channel: Option<&(ChannelId, Roster)>,
+) -> Result<()> {
     raise_priority();
     let mut server = Connection::open()?;
     let mut props = Props::new();
@@ -173,6 +188,7 @@ fn play(route: &Route, shared: &Shared, name: &str) -> Result<()> {
     let mut speaker = Speaker::open(&mut server, &route.output, props)?;
 
     let mut processor = Processor::new();
+    let mut clock = Clock::default();
     let mut received: Vec<u8> = Vec::new();
     let mut block: Vec<Frame> = Vec::with_capacity(BLOCK * 2);
     let mut sounded = Instant::now();
@@ -215,8 +231,20 @@ fn play(route: &Route, shared: &Shared, name: &str) -> Result<()> {
         let settings = shared.settings.lock().clone();
         processor.run(&mut block, settings.effects.iter(), settings.volume);
         // Les bits de deux f32 positifs se rangent dans le même ordre que leurs valeurs.
-        let peak = dsp::peak(&block).to_bits();
-        shared.peak.fetch_max(peak, Ordering::Relaxed);
+        let peak = dsp::peak(&block);
+        shared.peak.fetch_max(peak.to_bits(), Ordering::Relaxed);
+        let time = clock.stamp(block.len());
+        if let Some((channel, roster)) = channel
+            && peak > 0.0
+        {
+            let late = processor.latency() as i64 * TICKS_PER_SECOND / i64::from(SAMPLE_RATE);
+            roster.hand_over(|| Processed {
+                channel: *channel,
+                pid: 0,
+                time: time - late,
+                frames: block.clone(),
+            });
+        }
         speaker.play(&mut server, &block)?;
     }
     Ok(())

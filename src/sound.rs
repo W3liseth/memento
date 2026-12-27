@@ -1,15 +1,17 @@
 //! Signal sonore joué quand un clip est enregistré.
 
+#[cfg(windows)]
 use std::sync::OnceLock;
 
 const RATE: u32 = 48_000;
 
-/// Deux notes graves qui se fondent l'une dans l'autre, sans attaque : on l'entend sans sursauter.
+#[cfg(windows)]
 fn chime() -> &'static [u8] {
     static WAV: OnceLock<Vec<u8>> = OnceLock::new();
     WAV.get_or_init(|| wav(&chime_samples()))
 }
 
+/// Deux notes graves qui se fondent l'une dans l'autre, sans attaque : on l'entend sans sursauter.
 fn chime_samples() -> Vec<i16> {
     const SECONDS: f32 = 1.1;
     /// Montée en cosinus : c'est l'attaque brève, plus que le volume, qui agresse.
@@ -35,6 +37,7 @@ fn chime_samples() -> Vec<i16> {
         .collect()
 }
 
+#[cfg(windows)]
 fn wav(samples: &[i16]) -> Vec<u8> {
     let data_len = (samples.len() * 2) as u32;
     let mut out = Vec::with_capacity(44 + samples.len() * 2);
@@ -55,8 +58,17 @@ fn wav(samples: &[i16]) -> Vec<u8> {
 }
 
 /// Aucun clip à signaler tant que l'enregistrement n'existe pas sur ce système.
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 pub fn play_chime() {}
+
+#[cfg(target_os = "linux")]
+pub fn play_chime() {
+    // Un signal manqué est sans gravité : le clip, lui, est enregistré.
+    let _ = std::thread::Builder::new().name("signal".into()).spawn(|| {
+        let samples: Vec<i16> = chime_samples().into_iter().flat_map(|s| [s, s]).collect();
+        crate::audio::Loudspeaker::open("Clip enregistré")?.play(&samples)
+    });
+}
 
 #[cfg(windows)]
 pub fn play_chime() {
