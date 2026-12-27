@@ -354,4 +354,83 @@ mod tests {
                 .all(|(n, time)| *time == n as i64 * step)
         );
     }
+
+    /// Mesure provisoire : une image toutes les 16 ms, comme pendant un enregistrement.
+    #[test]
+    #[ignore = "mesure l'encodeur de cette machine"]
+    fn pace() {
+        use super::super::camera::{Camera, Subject};
+        use crate::capture::sources::{Target, list_monitors};
+        let screen = list_monitors()[0].clone();
+        let subject = Subject::find(Target::Monitor(screen.handle)).expect("écran");
+        let size = (screen.width & !1, screen.height & !1);
+        let mut camera = Camera::start(&subject, size, 60, false).expect("caméra");
+        let mut frame = None;
+        while frame.is_none() {
+            frame = camera.latest().expect("image");
+        }
+        let frame = frame.expect("image");
+        drop(camera);
+        let step = TICKS_PER_SECOND / 60;
+        for (limit, delay, real_time) in [
+            (4, 3, true),
+            (4, 0, true),
+            (4, 1, true),
+            (8, 3, true),
+            (8, 7, true),
+            (8, 0, true),
+            (4, 3, false),
+            (8, 0, false),
+        ] {
+            let format = VideoFormat {
+                width: size.0,
+                height: size.1,
+                fps: 60,
+                bitrate: 20_000_000,
+            };
+            let mut encoder = Encoder::open(&format).expect("encodeur");
+            // SAFETY: constantes de macOS.
+            unsafe {
+                let delay = CFNumber::new_i32(delay);
+                let set = encoder.set(kVTCompressionPropertyKey_MaxFrameDelayCount, &delay);
+                let quick = CFBoolean::new(real_time);
+                let quick = encoder.set(kVTCompressionPropertyKey_RealTime, quick);
+                print!("réglages {} {} ; ", set.is_ok(), quick.is_ok());
+            }
+            let start = Instant::now();
+            let origin = crate::system::now_ticks();
+            let (mut sent, mut refused) = (Vec::new(), 0);
+            let (mut back, mut trips) = (0, Vec::new());
+            let mut slowest = Duration::ZERO;
+            for at in 0..180u32 {
+                let due = start + Duration::from_secs(1) * at / 60;
+                while Instant::now() < due {
+                    encoder
+                        .pump(&mut |_| {
+                            trips.push(Instant::now().duration_since(sent[back]));
+                            back += 1;
+                            Ok(())
+                        })
+                        .expect("encodage");
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                if encoder.times.len() < limit {
+                    let asked = Instant::now();
+                    sent.push(asked);
+                    encoder
+                        .submit(&frame.0, origin + i64::from(at) * step, step)
+                        .expect("image");
+                    slowest = slowest.max(asked.elapsed());
+                } else {
+                    refused += 1;
+                }
+            }
+            trips.sort();
+            println!(
+                "{limit} en chantier, retard {delay}, direct {real_time} : {refused} refusées sur 180, aller-retour {:?} (pire {:?}), envoi au pire {slowest:?}",
+                trips[trips.len() / 2],
+                trips[trips.len() - 1],
+            );
+        }
+    }
 }

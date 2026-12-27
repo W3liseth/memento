@@ -53,8 +53,8 @@ impl Running {
 
 /// Suit les applications qui font du son jusqu'à l'arrêt de la session.
 pub(super) fn run(session: &Arc<Session>) {
-    // Le son des canaux à effets (sous macOS, de tous) ne sort plus des applications mais de Memento, que les prises
-    // ordinaires ignorent : le mixeur le donne ici.
+    // Le son des canaux à effets (sous macOS, de tous) ne sort plus des applications mais de
+    // Memento, que les prises ordinaires ignorent : le mixeur le donne ici.
     let (sender, processed) = mpsc::sync_channel(256);
     session.roster.listen(Some(sender));
     let mut running: BTreeMap<u32, Running> = BTreeMap::new();

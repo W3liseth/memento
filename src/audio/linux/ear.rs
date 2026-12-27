@@ -10,10 +10,14 @@ use pulseaudio::protocol::{
     ChannelMap, Command, CreateRecordStreamReply, RecordStreamParams, ServerInfo,
 };
 
-use super::lane::{BLOCK, FRAME, bytes, format};
+use super::lane::{FRAME, bytes, format};
 use super::pulse::{Connection, Event};
 use crate::audio::OWN_MICROPHONE;
 use crate::audio::dsp::Frame;
+
+/// Taille des blocs demandés au serveur : 21 ms, sa cadence habituelle. Un enregistrement n'est pas
+/// pressé, et demander moins ferait courir tout le son de la machine.
+const BLOCK: usize = 1024;
 
 pub(crate) struct Ear {
     server: Connection,

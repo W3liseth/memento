@@ -27,8 +27,9 @@ use crate::media::SAMPLE_RATE;
 use crate::system::TICKS_PER_SECOND;
 
 pub(super) const FRAME: usize = size_of::<Frame>();
-/// 10 ms : la taille des blocs demandés à la source.
-pub(super) const BLOCK: usize = 480;
+/// Taille des blocs demandés à la source : 11 ms. PipeWire arrondit sa cadence à la puissance de
+/// deux inférieure, et celle d'en dessous, 5 ms, perd du son dès que la machine est occupée.
+const BLOCK: usize = 512;
 /// Au bout de ce silence, la sortie est rendue et peut se mettre en veille.
 const QUIET: Duration = Duration::from_secs(5);
 

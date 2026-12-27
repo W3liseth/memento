@@ -331,7 +331,12 @@ pub(crate) mod tests {
 
     /// Appuie sur une touche comme le ferait un clavier.
     fn press(code: u16, flags: objc2_core_graphics::CGEventFlags) {
-        use objc2_core_graphics::{CGEvent, CGEventTapLocation};
+        use objc2_core_graphics::{CGEvent, CGEventFlags, CGEventTapLocation};
+        // Un clavier signale « fn » avec ses touches de fonction, et macOS y tient.
+        let flags = match code {
+            96.. => flags | CGEventFlags::MaskSecondaryFn,
+            _ => flags,
+        };
         for down in [true, false] {
             let event = CGEvent::new_keyboard_event(None, code, down);
             CGEvent::set_flags(event.as_deref(), flags);
@@ -358,10 +363,6 @@ pub(crate) mod tests {
 
         use crate::overlay::macos_tests::pump;
 
-        println!(
-            "droit d'appuyer : {}",
-            objc2_core_graphics::CGPreflightPostEventAccess()
-        );
         pump(Duration::from_millis(300));
         let (sender, presses) = mpsc::channel();
         let clip = Hotkey::default();
@@ -380,39 +381,6 @@ pub(crate) mod tests {
             presses.try_iter().collect::<Vec<_>>()
         };
         let control = CGEventFlags::MaskControl;
-        // Diagnostic provisoire.
-        {
-            use objc2_core_graphics::{
-                CGEvent, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
-            };
-            let fn_key = CGEventFlags::MaskSecondaryFn;
-            for (name, flags) in [("ctrl", control), ("ctrl+fn", control | fn_key)] {
-                for tap in [
-                    CGEventTapLocation::HIDEventTap,
-                    CGEventTapLocation::SessionEventTap,
-                    CGEventTapLocation::AnnotatedSessionEventTap,
-                ] {
-                    for real in [false, true] {
-                        let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState);
-                        let hit = |code: u16, down: bool, flags| {
-                            let event = CGEvent::new_keyboard_event(source.as_deref(), code, down);
-                            CGEvent::set_flags(event.as_deref(), flags);
-                            CGEvent::post(tap, event.as_deref());
-                            std::thread::sleep(Duration::from_millis(30));
-                        };
-                        if real {
-                            hit(59, true, control);
-                        }
-                        hit(101, true, flags);
-                        hit(101, false, flags);
-                        if real {
-                            hit(59, false, CGEventFlags::empty());
-                        }
-                        println!("{name}, {tap:?}, touche Ctrl {real} : {:?}", heard());
-                    }
-                }
-            }
-        }
         // Clavier américain : F9, puis M.
         press(101, control);
         assert_eq!(heard(), [Action::Clip]);
