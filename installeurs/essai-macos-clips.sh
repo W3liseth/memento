@@ -33,7 +33,7 @@ trial() {
         jeu) run capture::tests::a_game_starts_and_stops_the_buffer ;;
         clip)
             run capture::video::macos::encoder::tests::every_picture_comes_back_in_order
-            run capture::video::macos::encoder::tests::pace
+            run capture::video::macos::urgency::tests::pace
             run capture::tests::a_clip_keeps_the_sound_of_each_channel
             MEMENTO_TEST_CLIP=$(find "$MEMENTO_DATA_DIR/sons" -name '*.mp4' | head -1)
             [ -n "$MEMENTO_TEST_CLIP" ] || return 0

@@ -120,11 +120,14 @@ pub(super) fn run(session: &Session) -> Result<()> {
     // Mesure provisoire.
     let (mut turns, mut late, mut fresh, mut refused) = (0u32, 0u128, 0u32, 0u32);
     let mut worst = [Duration::ZERO; 3];
+    let mut lag = (Duration::ZERO, Duration::ZERO);
 
     while !session.is_stopping() {
         let due = started + Duration::from_secs(frame_index) / config.fps;
         sleep_until(due);
         // En retard de plus d'une image : on saute les échéances passées au lieu d'accélérer.
+        let asleep = due.elapsed();
+        lag = (lag.0 + asleep, lag.1.max(asleep));
         let behind = due.elapsed().as_nanos() / interval.as_nanos();
         frame_index += behind as u64;
         (turns, late) = (turns + 1, late + behind);
@@ -182,10 +185,13 @@ pub(super) fn run(session: &Session) -> Result<()> {
                 .store((rate * 1000.0) as u32, Ordering::Relaxed);
             if cfg!(test) {
                 eprintln!(
-                    "MESURE {encoded} encodées, {turns} tours, {late} sautés, {fresh} neuves, {refused} refusées, pire {worst:?}"
+                    "MESURE {encoded} encodées, {turns} tours, {late} sautés, {fresh} neuves, {refused} refusées, pire {worst:?}, réveil en retard de {:?} (pire {:?})",
+                    lag.0 / turns.max(1),
+                    lag.1
                 );
             }
             (turns, late, fresh, refused, worst) = (0, 0, 0, 0, [Duration::ZERO; 3]);
+            lag = (Duration::ZERO, Duration::ZERO);
             encoded = 0;
             second = Instant::now();
 

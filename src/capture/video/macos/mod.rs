@@ -2,6 +2,7 @@
 
 mod camera;
 mod encoder;
+mod urgency;
 
 use std::time::Duration;
 
@@ -13,6 +14,7 @@ use objc2_core_video::CVImageBuffer;
 
 use self::camera::{Camera, Subject};
 use self::encoder::Encoder;
+use self::urgency::Urgency;
 use super::Sink;
 use crate::capture::sources::Target;
 use crate::capture::store::VideoFormat;
@@ -43,7 +45,9 @@ pub(super) struct Frame(CFRetained<CVImageBuffer>);
 unsafe impl Send for Frame {}
 
 /// Preuve que macOS sait filmer et que l'utilisateur le permet.
-pub(super) struct Studio(());
+pub(super) struct Studio {
+    _urgency: Urgency,
+}
 
 impl Studio {
     pub fn open() -> Result<Self> {
@@ -57,7 +61,9 @@ impl Studio {
                 "macOS ne laisse pas Memento filmer l'écran. L'autoriser dans Réglages Système > Confidentialité et sécurité > Enregistrement de l'écran et de l'audio système, puis rouvrir Memento"
             );
         }
-        Ok(Self(()))
+        Ok(Self {
+            _urgency: Urgency::declare(),
+        })
     }
 }
 
