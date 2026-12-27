@@ -79,9 +79,10 @@ pub struct AppRule {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MicrophoneRoute {
-    /// Micro à traiter ; `None` prend celui de Windows.
+    /// Micro à traiter ; `None` prend celui du système.
     pub source: Option<String>,
-    /// Entrée d'un câble audio virtuel, que Discord ou un jeu voit comme un micro.
+    /// Entrée d'un câble audio virtuel, ou micro créé par Memento, que Discord ou un jeu voit
+    /// comme un micro.
     pub cable: Option<String>,
 }
 

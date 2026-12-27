@@ -230,13 +230,8 @@ impl App {
             "À l'ouverture puis toutes les 6 heures, auprès de GitHub. Rien ne s'installe sans votre accord.",
         );
         if cfg!(not(windows)) {
-            let mixer = if cfg!(target_os = "macos") {
-                "Enregistrement"
-            } else {
-                "Mixage, enregistrement"
-            };
             let missing = format!(
-                "{mixer}, lecteur de clips, raccourcis globaux et zone de notification n'existent pour l'instant que sous Windows. Sur {}, Memento range les clips et les ouvre dans le lecteur du bureau.",
+                "Enregistrement, lecteur de clips, raccourcis globaux et zone de notification n'existent pour l'instant que sous Windows. Sur {}, Memento range les clips et les ouvre dans le lecteur du bureau.",
                 system::NAME
             );
             hint(ui, &missing);

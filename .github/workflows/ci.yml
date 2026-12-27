@@ -79,6 +79,12 @@ jobs:
       - name: Essai du mixage macOS
         if: runner.os == 'macOS'
         run: sh installeurs/essai-macos-son.sh
+      - name: Essai du mixage Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends dbus pipewire pipewire-pulse pulseaudio pulseaudio-utils wireplumber
+          bash installeurs/essai-linux-son.sh
 
       - name: Programme
         run: |
@@ -122,7 +128,9 @@ jobs:
         run: sh installeurs/essai-macos.sh "$VERSION"
       - name: Essai de l'installeur Linux
         if: runner.os == 'Linux'
-        run: sh installeurs/essai-linux.sh "$VERSION"
+        run: |
+          sh installeurs/essai-linux.sh "$VERSION"
+          xvfb-run -a -s "-screen 0 1280x800x24" bash installeurs/essai-linux-son.sh programme target/release/memento
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:

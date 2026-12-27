@@ -8,7 +8,7 @@ use eframe::egui::{
 use super::App;
 use super::theme::{self, icons, *};
 use super::widgets::{self, format_gain, format_percent, hint, slider_row, switched_section};
-use crate::audio::{dsp, is_virtual};
+use crate::audio::{dsp, is_virtual, own_microphone};
 use crate::config::ChannelId;
 use crate::effects::{
     BANDS, Band, Effects, FLAT, HIGHEST, LISTENING, LOWEST, MAX_BOOST, MAX_GAIN, MAX_Q, MIN_Q,
@@ -79,11 +79,10 @@ impl App {
             }
             widgets::switch(ui, &mut self.mixer_ui.monitor, "S'écouter, au casque");
             ui.separator();
-            let cables: Vec<_> = self
-                .audio
-                .outputs
+            let own = own_microphone();
+            let cables: Vec<_> = own
                 .iter()
-                .filter(|d| is_virtual(d))
+                .chain(self.audio.outputs.iter().filter(|d| is_virtual(d)))
                 .collect();
             // Le câble virtuel gratuit le plus courant sur chaque système.
             let (cable, site) = if cfg!(target_os = "macos") {
@@ -113,7 +112,13 @@ impl App {
                 let found = devices.iter().find(|d| d.id == *id);
                 found.map_or_else(|| "Débranché".to_owned(), |d| d.name.clone())
             };
-            let shown = name(&self.audio.outputs, &route.cable, "Aucun");
+            let is_own = own
+                .as_ref()
+                .is_some_and(|d| route.cable.as_ref() == Some(&d.id));
+            let shown = match &own {
+                Some(own) if is_own => own.name.clone(),
+                _ => name(&self.audio.outputs, &route.cable, "Aucun"),
+            };
             let button = widgets::dropdown_on(ui, "Envoyer aussi vers", &shown, TEXT, raised());
             Popup::menu(&button).show(|ui| {
                 theme::menu(ui);
@@ -146,10 +151,12 @@ impl App {
                     }
                 }
             });
-            hint(
-                ui,
-                "Dans Discord ou le jeu, choisir ensuite la sortie du même câble comme micro.",
-            );
+            let next = if own.is_some() {
+                "« Micro Memento » apparaît parmi les micros du système : le choisir ensuite dans Discord ou le jeu."
+            } else {
+                "Dans Discord ou le jeu, choisir ensuite la sortie du même câble comme micro."
+            };
+            hint(ui, next);
         });
     }
 }
@@ -160,6 +167,8 @@ fn note(ui: &mut Ui, id: ChannelId) {
     } else {
         if cfg!(windows) {
             "Un effet allumé retarde le son du canal de 50 à 100 ms, selon la sortie. Tout éteindre rend le son direct."
+        } else if cfg!(target_os = "linux") {
+            "Un effet allumé retarde le son du canal d'environ 50 ms, plus selon la sortie. Tout éteindre rend le son direct."
         } else {
             "Un effet allumé retarde un peu le son du canal. Tout éteindre, volumes à 100 %, rend le son direct."
         }

@@ -2,8 +2,8 @@
 //!
 //! Memento n'installe aucun pilote. Sous Windows, le volume, le mode muet et la sortie d'une
 //! application sont réglés par les API de session ; un canal à effets passe en plus par Memento,
-//! qui rejoue son son traité : voir `lane`. macOS n'a pas de tels réglages : tout y passe par
-//! Memento, voir `macos`.
+//! qui rejoue son son traité : voir `lane`. Linux fonctionne de même, voir `linux`. macOS n'a pas
+//! de tels réglages : tout y passe par Memento, voir `macos`.
 
 mod classify;
 pub(crate) mod dsp;
@@ -11,6 +11,8 @@ pub(crate) mod dsp;
 mod guard;
 #[cfg(windows)]
 mod lane;
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 mod outputs;
@@ -22,8 +24,6 @@ mod policy;
 pub(crate) mod processes;
 #[cfg(windows)]
 pub(crate) mod tap;
-#[cfg(all(unix, not(target_os = "macos")))]
-mod unix;
 #[cfg(windows)]
 mod worker;
 
@@ -38,14 +38,14 @@ use parking_lot::Mutex;
 pub use classify::{classify, is_probably_game};
 #[cfg(windows)]
 pub(crate) use guard::run as run_guard;
+#[cfg(target_os = "linux")]
+use linux as worker;
+#[cfg(target_os = "linux")]
+pub(crate) use linux::run_guard;
 #[cfg(target_os = "macos")]
 use macos as worker;
 #[cfg(target_os = "macos")]
 pub(crate) use macos::run_guard;
-#[cfg(all(unix, not(target_os = "macos")))]
-use unix as worker;
-#[cfg(all(unix, not(target_os = "macos")))]
-pub(crate) use unix::run_guard;
 
 use crate::config::{AppRule, Channel, ChannelId, Config, MicrophoneRoute};
 use crate::effects::Effects;
@@ -316,6 +316,21 @@ impl Mixer {
     pub fn set_default_input(&self, id: String) {
         self.send(Command::DefaultInput(id));
     }
+}
+
+/// Micro virtuel que Memento crée lui-même, là où le système le permet.
+#[cfg(target_os = "linux")]
+const OWN_MICROPHONE: &str = "memento.micro";
+
+/// Ce micro virtuel, à choisir comme destination du micro traité.
+pub fn own_microphone() -> Option<Device> {
+    #[cfg(target_os = "linux")]
+    return Some(Device {
+        id: OWN_MICROPHONE.to_owned(),
+        name: "Micro Memento".to_owned(),
+    });
+    #[cfg(not(target_os = "linux"))]
+    None
 }
 
 /// Entrée ou sortie d'un câble audio virtuel, d'après son nom.

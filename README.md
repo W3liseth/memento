@@ -24,12 +24,12 @@ La recherche automatique se coupe dans Réglages > Version. Les nouveautés de l
 
 ## Systèmes
 
-Memento compile pour Windows, macOS et Linux. **Le mixage existe sous Windows et macOS ; l'enregistrement et le lecteur n'existent pour l'instant que sous Windows** (10 2004 ou plus récent). Ailleurs, l'interface s'ouvre et le dit là où il manque quelque chose. La suite de ce document décrit la version Windows ; ce qui change sur Mac est dans [Mixage sous macOS](#mixage-sous-macos).
+Memento compile pour Windows, macOS et Linux. **Le mixage existe sur les trois ; l'enregistrement et le lecteur n'existent pour l'instant que sous Windows** (10 2004 ou plus récent). Ailleurs, l'interface s'ouvre et le dit là où il manque quelque chose. La suite de ce document décrit la version Windows ; ce qui change ailleurs est dans [Mixage sous macOS](#mixage-sous-macos) et [Mixage sous Linux](#mixage-sous-linux).
 
 | | Windows | macOS | Linux |
 | --- | --- | --- | --- |
-| Mixage et effets | oui | macOS 14.2 ou plus récent | non |
-| Micro Studio | oui | oui, sans les clips | non |
+| Mixage et effets | oui | macOS 14.2 ou plus récent | avec PipeWire ou PulseAudio |
+| Micro Studio | oui | oui, sans les clips | oui, sans les clips |
 | Tampon, clips, raccourcis globaux | oui | non | non |
 | Lecteur et éditeur | oui | non : un clip s'ouvre dans le lecteur du bureau | non : idem |
 | Liste des clips : recherche, favoris, renommage, corbeille, copie | oui | oui, sans vignettes | oui, sans vignettes |
@@ -104,6 +104,20 @@ macOS n'a pas de volume par application. Memento capte donc le son de l'applicat
 - Une sortie sans réglage de volume, comme beaucoup d'écrans, ne peut pas être réglée par Master.
 - Si Memento s'arrête, même brutalement, macOS rend leur son aux applications.
 
+### Mixage sous Linux
+
+Memento s'adresse au serveur de son du bureau : PipeWire avec `pipewire-pulse`, celui des distributions récentes, ou PulseAudio. Il n'y a rien à installer ni à autoriser.
+
+- Sans effet, Memento règle le volume et la sortie que le serveur donne déjà à chaque application : le son n'a aucun retard, et le mélangeur du bureau montre les mêmes valeurs.
+- **Un effet allumé retarde le son du canal d'environ 50 ms, plus selon la sortie.** Les applications du canal passent alors par une sortie virtuelle, « Memento Game » par exemple, visible dans le mélangeur du bureau. Elle disparaît avec le dernier effet.
+- **Micro traité** : sur l'onglet Micro, choisir « Micro Memento » dans « Envoyer aussi vers ». Memento crée ce micro, sans câble virtuel à installer ; il reste à le choisir dans Discord ou le jeu.
+- Le niveau du micro ne s'affiche que si une application s'en sert.
+- Avec les volumes liés de PulseAudio (`flat-volumes = yes`), tous les canaux passent par une sortie virtuelle, même sans effet : baisser une application baisserait sinon toute la sortie.
+- Une application qui interdit au serveur de la déplacer garde sa sortie, et ses effets ne s'appliquent pas.
+- Les jeux lancés par Steam vont dans Game, y compris ceux de Windows avec Proton.
+- Si Memento s'arrête brutalement, un second processus `memento` remet les applications sur leur sortie et retire les sorties virtuelles. Chacune garde le volume choisi dans Memento.
+- Une application qui parle directement à la carte son, ou à JACK, n'est pas vue.
+
 ## Tampon et clips
 
 Le tampon garde en permanence les dernières minutes, et le raccourci (Ctrl + F9 au départ) les enregistre en MP4. Il démarre à chaque ouverture de Memento ; l'interrupteur en bas à gauche le met en pause jusqu'à la fermeture. Si la source est une fenêtre pas encore ouverte, il réessaie toutes les 5 secondes.
@@ -176,11 +190,11 @@ Memento se rouvre là où il était : même écran, même taille, agrandi ou non
 
 ## Code
 
-Ce qui dépend du système est dans des fichiers `windows.rs` et `unix.rs` (macOS et Linux), choisis à la compilation. Le mixage de macOS est dans `src/audio/macos`.
+Ce qui dépend du système est dans des fichiers `windows.rs` et `unix.rs` (macOS et Linux), choisis à la compilation. Le mixage de macOS est dans `src/audio/macos`, celui de Linux dans `src/audio/linux`.
 
 | Module | Rôle |
 | --- | --- |
-| `audio` | Sessions WASAPI ou prises Core Audio, volumes, routage par application, traitement du son |
+| `audio` | Sessions WASAPI, prises Core Audio ou serveur de son de Linux, volumes, routage par application, traitement du son |
 | `effects` | Réglages des effets et préréglages |
 | `capture` | Windows Graphics Capture, encodage H.264 matériel, tampon sur disque, export MP4 |
 | `media` | Lecture et écriture MP4, AAC, lecteur, coupe |

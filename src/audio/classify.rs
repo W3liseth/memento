@@ -30,6 +30,15 @@ const CHAT: &[&str] = &[
     "teamspeak 3 client",
     "discord ptb",
     "discord canary",
+    // Et Linux, comme son programme.
+    "zoom.real",
+    "telegram-desktop",
+    "signal-desktop",
+    "element-desktop",
+    "teams-for-linux",
+    "ts3client_linux_amd64",
+    "discord-canary",
+    "discord-ptb",
 ];
 
 const MEDIA: &[&str] = &[
@@ -71,6 +80,31 @@ const MEDIA: &[&str] = &[
     "podcasts",
     "quicktime player",
     "iina",
+    "firefox-bin",
+    "firefox-esr",
+    "chromium",
+    "chromium-browser",
+    "google-chrome",
+    "google-chrome-stable",
+    "microsoft-edge",
+    "vivaldi-bin",
+    "zen-bin",
+    "epiphany",
+    "falkon",
+    "rhythmbox",
+    "totem",
+    "celluloid",
+    "clementine",
+    "strawberry",
+    "audacious",
+    "elisa",
+    "lollypop",
+    "gnome-music",
+    "haruna",
+    "smplayer",
+    "kodi",
+    "kodi.bin",
+    "tidal-hifi",
 ];
 
 const GAME_FOLDERS: &[&str] = &[
@@ -84,6 +118,7 @@ const GAME_FOLDERS: &[&str] = &[
     "/ea games/",
     "/rockstar games/",
     "/battlestate games/",
+    "/games/heroic/",
 ];
 
 const LAUNCHERS: &[&str] = &[
@@ -98,6 +133,8 @@ const LAUNCHERS: &[&str] = &[
     "launcher",
     "eadesktop",
     "socialclubhelper",
+    "heroic",
+    "lutris",
 ];
 
 /// Canal proposé pour une application jamais rencontrée ; `None` la laisse sous Master.
@@ -142,6 +179,7 @@ mod tests {
         let hades = Some(Path::new(hades));
         assert_eq!(classify("hades", hades), Some(ChannelId::GAME));
         assert_eq!(classify("google chrome", None), Some(ChannelId::MEDIA));
+        assert_eq!(classify("telegram-desktop", None), Some(ChannelId::CHAT));
     }
 
     #[test]
