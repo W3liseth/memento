@@ -36,6 +36,8 @@ start_server() {
     done
     pactl load-module module-remap-source master=salle.monitor source_name=vrai_micro source_properties=device.description=Micro
     sleep 1
+    # L'ancien PipeWire se trompe de source.
+    pactl move-source-output "$(pactl list short source-outputs | head -1 | cut -f1)" salle.monitor || true
     pactl set-default-sink casque
     pactl set-default-source vrai_micro
     pactl info

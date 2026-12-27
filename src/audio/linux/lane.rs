@@ -328,6 +328,11 @@ impl Speaker {
     }
 
     fn write(&mut self, server: &mut Connection) -> Result<()> {
+        // La correction d'horloge peut tout garder pour plus tard, et PulseAudio coupe la
+        // connexion à qui lui envoie un bloc vide.
+        if self.ready.is_empty() {
+            return Ok(());
+        }
         self.raw.clear();
         let samples = self.ready.iter().flatten();
         self.raw.extend(samples.flat_map(|s| s.to_ne_bytes()));

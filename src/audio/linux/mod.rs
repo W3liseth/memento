@@ -17,9 +17,10 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use pulseaudio::protocol::command::{
-    ClientInfoList, CreateRecordStreamReply, RecordStreamParams, SetDeviceMuteParams,
-    SetDeviceVolumeParams, SetStreamMuteParams, SinkInfoList, SinkInputInfoList, SourceInfoList,
-    SourceOutputInfoList, SubscriptionEventFacility, SubscriptionEventType, SubscriptionMask,
+    ClientInfoList, CreateRecordStreamReply, MoveStreamParams, RecordStreamParams,
+    SetDeviceMuteParams, SetDeviceVolumeParams, SetStreamMuteParams, SinkInfoList,
+    SinkInputInfoList, SourceInfoList, SourceOutputInfo, SourceOutputInfoList,
+    SubscriptionEventFacility, SubscriptionEventType, SubscriptionMask,
 };
 use pulseaudio::protocol::stream::{BufferAttr, StreamFlags};
 use pulseaudio::protocol::{
@@ -151,6 +152,8 @@ struct Worker {
     used: BTreeMap<ChannelId, Instant>,
     /// Modules du micro virtuel.
     microphone: Vec<u32>,
+    /// Dernier essai de rebranchement de ce micro.
+    plugged: Option<Instant>,
     guard: Option<Guard>,
     changed: bool,
     appeared: bool,
@@ -202,6 +205,7 @@ impl Worker {
             channels: BTreeMap::new(),
             used: BTreeMap::new(),
             microphone: Vec::new(),
+            plugged: None,
             guard: None,
             changed: true,
             appeared: true,
@@ -503,6 +507,8 @@ impl Worker {
             .any(|l| hears(virtual_source)(l.source_index));
         self.mic_in_use = others.any(|l| hears(usual)(l.source_index));
 
+        self.plug_microphone(&listeners)?;
+
         let mut known = std::mem::take(&mut self.streams);
         for input in inputs {
             // Sans application derrière lui, un son vient du serveur lui-même.
@@ -600,6 +606,31 @@ impl Worker {
                 tolerate(self.server.tell(protocol::Command::UnloadModule(module)))?;
                 self.changed = true;
             }
+        }
+        Ok(())
+    }
+
+    /// Jusqu'à la version 0.3.48 au moins, PipeWire branche le micro virtuel sur le vrai micro au
+    /// lieu de la sortie qui reçoit la voix traitée.
+    fn plug_microphone(&mut self, listeners: &[SourceOutputInfo]) -> Result<()> {
+        let mut sinks = self.sinks.iter();
+        let sink = sinks.find(|s| s.name.to_bytes() == OWN_MICROPHONE.as_bytes());
+        let Some(voice) = sink.and_then(|s| s.monitor_source_index) else {
+            return Ok(());
+        };
+        let name = format!("input.{OWN_MICROPHONE}.source");
+        let own = |l: &&SourceOutputInfo| property(&l.props, c"node.name").as_ref() == Some(&name);
+        let astray = listeners.iter().find(own);
+        let astray = astray.filter(|l| l.source_index != voice);
+        let recent = |at: Instant| at.elapsed() < RESCAN;
+        if let Some(listener) = astray.filter(|_| !self.plugged.is_some_and(recent)) {
+            self.plugged = Some(Instant::now());
+            let order = protocol::Command::MoveSourceOutput(MoveStreamParams {
+                index: Some(listener.index),
+                device_index: Some(voice),
+                device_name: None,
+            });
+            tolerate(self.server.tell(order))?;
         }
         Ok(())
     }
