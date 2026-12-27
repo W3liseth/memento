@@ -1056,7 +1056,8 @@ pub(crate) mod tests {
             assert!(jump < 1.3, "{name} : son coupé");
         }
         assert_eq!(levels.len(), 5, "les quatre pistes et le mixage");
-        assert!(levels[crate::media::MIX_NAME].1 > 0.6);
+        // Plus fort que la plus forte des trois notes, qui ne tombent pas toujours en même temps.
+        assert!(levels[crate::media::MIX_NAME].1 > 0.5);
 
         let Kind::Video { width, height } = movie.video().expect("vidéo").kind else {
             panic!("piste vidéo");

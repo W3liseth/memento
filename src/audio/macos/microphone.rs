@@ -14,7 +14,6 @@ use crate::audio::dsp::Frame;
 use crate::audio::is_virtual;
 use crate::media::SAMPLE_RATE;
 use crate::media::converter::pcm;
-use crate::system::now_ticks;
 
 /// Trames reçues à la fois : 10 ms.
 const BLOCK: u32 = 480;
@@ -29,7 +28,7 @@ pub(crate) struct Microphone {
     sounds: Receiver<Sound>,
 }
 
-/// Un bloc de son, et l'instant de son arrivée.
+/// Un bloc de son, et l'instant où il finit.
 type Sound = (i64, Vec<Frame>);
 
 impl Microphone {
@@ -118,7 +117,7 @@ unsafe extern "C-unwind" fn receive(
     sender: *mut c_void,
     queue: AudioQueueRef,
     buffer: AudioQueueBufferRef,
-    _start: NonNull<AudioTimeStamp>,
+    start: NonNull<AudioTimeStamp>,
     _count: u32,
     _packets: *const AudioStreamPacketDescription,
 ) {
@@ -130,8 +129,9 @@ unsafe extern "C-unwind" fn receive(
             inside.mAudioData.cast::<f32>().as_ptr(),
             inside.mAudioDataByteSize as usize / size_of::<f32>(),
         );
+        let end = hal::end_of(start.as_ref(), samples.len(), f64::from(SAMPLE_RATE));
         let frames = samples.iter().map(|sample| [*sample; 2]).collect();
-        let _ = (*sender.cast::<Sender<Sound>>()).send((now_ticks(), frames));
+        let _ = (*sender.cast::<Sender<Sound>>()).send((end, frames));
         AudioQueueEnqueueBuffer(queue, buffer, 0, ptr::null());
     }
 }

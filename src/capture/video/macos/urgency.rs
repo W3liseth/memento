@@ -12,10 +12,7 @@ pub(super) struct Urgency(Retained<ProtocolObject<dyn NSObjectProtocol>>);
 
 impl Urgency {
     pub fn declare() -> Self {
-        // Provisoire.
-        if std::env::var_os("ESSAI_SANS_RT").is_none() {
-            wake_on_time();
-        }
+        wake_on_time();
         // Le Mac garde le droit de s'endormir quand plus personne ne s'en sert.
         let options = NSActivityOptions::UserInitiatedAllowingIdleSystemSleep
             | NSActivityOptions::LatencyCritical;

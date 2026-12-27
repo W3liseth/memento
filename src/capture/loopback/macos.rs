@@ -49,8 +49,8 @@ fn microphone(session: &Session, take: &Take) -> Result<()> {
     let mut heard = Instant::now();
     let mut deaf = false;
     while !take.is_stopping(session) {
-        if let Some((arrived, mut frames)) = microphone.listen(Duration::from_millis(200))? {
-            let time = clock.place(arrived, frames.len());
+        if let Some((end, mut frames)) = microphone.listen(Duration::from_millis(200))? {
+            let time = clock.place(end, frames.len());
             let duration = frames.len() as i64 * TICKS_PER_SECOND / i64::from(SAMPLE_RATE);
             // Un vrai micro a toujours un souffle.
             if frames.as_flattened().iter().any(|sample| *sample != 0.0) {

@@ -6,9 +6,11 @@ use std::ptr::NonNull;
 use anyhow::{Context, Result, ensure};
 use objc2::rc::Retained;
 use objc2_core_audio::*;
+use objc2_core_audio_types::{AudioTimeStamp, AudioTimeStampFlags};
 use objc2_foundation::NSString;
 
 use crate::audio::Device;
+use crate::system::{TICKS_PER_SECOND, now_ticks};
 
 /// Tout, dans Core Audio, est un objet désigné par un numéro.
 pub(super) type Object = AudioObjectID;
@@ -172,6 +174,33 @@ impl Property {
     }
 }
 
+/// Instant où finit un bloc de `frames` trames que macOS dit avoir pris à partir de `start`.
+///
+/// Dater à l'arrivée ferait passer pour un manque le retard d'une machine occupée.
+pub(super) fn end_of(start: &AudioTimeStamp, frames: usize, rate: f64) -> i64 {
+    let now = now_ticks();
+    static OLD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *OLD.get_or_init(|| std::env::var_os("ESSAI_ARRIVEE").is_some()) {
+        return now;
+    }
+    if !start.mFlags.contains(AudioTimeStampFlags::HostTimeValid) {
+        return now;
+    }
+    // SAFETY: lecture de l'horloge et conversion, permises sur le thread audio.
+    let nanos = unsafe {
+        let age = AudioGetCurrentHostTime().saturating_sub(start.mHostTime);
+        AudioConvertHostTimeToNanos(age)
+    };
+    let lasted = (frames as f64 * TICKS_PER_SECOND as f64 / rate) as i64;
+    let end = i64::try_from(nanos / 100).map_or(now, |age| now - age + lasted);
+    // Un pilote qui se trompe ne doit pas envoyer le son ailleurs dans le clip.
+    if (end - now).abs() < TICKS_PER_SECOND {
+        end
+    } else {
+        now
+    }
+}
+
 /// Core Audio code ses erreurs sur quatre lettres.
 pub(super) fn check(status: i32, what: &str) -> Result<()> {
     let letters = status.to_be_bytes();
@@ -284,4 +313,24 @@ pub(super) fn set_mute(device: Object, scope: u32, muted: bool) -> Result<()> {
         control.set(u32::from(muted))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_late_sound_keeps_its_own_time() {
+        const MS: i64 = TICKS_PER_SECOND / 1000;
+        // SAFETY: que des nombres, pour qui zéro est une valeur valide.
+        let mut start: AudioTimeStamp = unsafe { std::mem::zeroed() };
+        assert!((end_of(&start, 480, 48_000.0) - now_ticks()).abs() < 5 * MS);
+        // Pris il y a 200 ms, il dure 10 ms.
+        start.mFlags = AudioTimeStampFlags::HostTimeValid;
+        // SAFETY: lecture de l'horloge et conversion.
+        start.mHostTime =
+            unsafe { AudioGetCurrentHostTime() - AudioConvertNanosToHostTime(200_000_000) };
+        let late = now_ticks() - end_of(&start, 480, 48_000.0);
+        assert!((late - 190 * MS).abs() < 5 * MS, "{late}");
+    }
 }

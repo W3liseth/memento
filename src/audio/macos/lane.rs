@@ -425,6 +425,7 @@ impl Stream {
                 settings: Settings::default(),
                 trim: 0.0,
                 processor: Processor::at(opened_at),
+                rate: opened_at,
                 block: Vec::with_capacity(8192),
                 kept: tape::reel(),
                 useful,
@@ -575,6 +576,7 @@ struct Context {
     /// Volume propre appliqué au dernier tampon.
     trim: f32,
     processor: Processor,
+    rate: f64,
     block: Vec<Frame>,
     /// Son qui n'a pas encore pu être donné à l'enregistrement.
     kept: Vec<Frame>,
@@ -586,7 +588,12 @@ struct Context {
 }
 
 impl Context {
-    fn run(&mut self, inputs: &[Plane<&[f32]>], outputs: &mut [Plane<&mut [f32]>]) {
+    fn run(
+        &mut self,
+        start: &AudioTimeStamp,
+        inputs: &[Plane<&[f32]>],
+        outputs: &mut [Plane<&mut [f32]>],
+    ) {
         // Ne jamais attendre ici : un verrou pris ailleurs repousse les réglages d'un tampon.
         if self.shared.fresh.load(Ordering::Acquire)
             && let Some(settings) = self.shared.settings.try_lock()
@@ -612,7 +619,9 @@ impl Context {
         } else {
             planes::write(outputs, &[], self.stereo);
         }
-        self.shared.tape.record(&mut self.kept, &self.block, late);
+        let end = hal::end_of(start, self.block.len(), self.rate);
+        let tape = &self.shared.tape;
+        tape.record(&mut self.kept, &self.block, end, late);
         // Les bits de deux f32 positifs se rangent dans le même ordre que leurs valeurs.
         let peak = dsp::peak(&self.block).to_bits();
         self.shared.peak.fetch_max(peak, Ordering::Relaxed);
@@ -625,7 +634,7 @@ unsafe extern "C-unwind" fn process(
     _device: Object,
     _now: NonNull<AudioTimeStamp>,
     input: NonNull<AudioBufferList>,
-    _input_time: NonNull<AudioTimeStamp>,
+    input_time: NonNull<AudioTimeStamp>,
     output: NonNull<AudioBufferList>,
     _output_time: NonNull<AudioTimeStamp>,
     context: *mut c_void,
@@ -656,7 +665,11 @@ unsafe extern "C-unwind" fn process(
             }
             played += 1;
         }
-        context.run(&inputs[..heard], &mut outputs[..played]);
+        context.run(
+            input_time.as_ref(),
+            &inputs[..heard],
+            &mut outputs[..played],
+        );
     }
     0
 }
@@ -693,6 +706,7 @@ impl Meter {
             settings: Settings::default(),
             trim: 0.0,
             processor: Processor::new(),
+            rate: 48_000.0,
             block: Vec::new(),
             kept: Vec::new(),
             useful: 1,

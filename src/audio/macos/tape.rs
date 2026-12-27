@@ -13,7 +13,7 @@ use crate::audio::{Clock, Processed, Roster};
 use crate::config::ChannelId;
 use crate::media::SAMPLE_RATE;
 use crate::media::converter::{Converter, pcm};
-use crate::system::{TICKS_PER_SECOND, now_ticks};
+use crate::system::TICKS_PER_SECOND;
 
 /// Trames qui peuvent attendre : le thread du canal vient les chercher bien avant. La place est
 /// prise d'avance, le thread audio ne devant rien allouer.
@@ -31,8 +31,8 @@ pub(super) fn reel() -> Vec<Frame> {
 
 struct Reel {
     frames: Vec<Frame>,
-    /// Instant où la dernière trame est arrivée, et retard qu'elle avait pris.
-    arrived: i64,
+    /// Instant où finit la dernière trame, et retard qu'elle avait pris.
+    end: i64,
     late: usize,
 }
 
@@ -40,15 +40,15 @@ impl Default for Reel {
     fn default() -> Self {
         Self {
             frames: reel(),
-            arrived: 0,
+            end: 0,
             late: 0,
         }
     }
 }
 
 impl Tape {
-    /// Dépose un bloc. `kept` garde ce qui n'a pas pu l'être, pour le bloc suivant.
-    pub fn record(&self, kept: &mut Vec<Frame>, block: &[Frame], late: usize) {
+    /// Dépose un bloc qui finit à l'instant `end`. `kept` garde ce qui n'a pas pu l'être, pour le bloc suivant.
+    pub fn record(&self, kept: &mut Vec<Frame>, block: &[Frame], end: i64, late: usize) {
         if !self.wanted.load(Ordering::Relaxed) {
             kept.clear();
             return;
@@ -61,7 +61,7 @@ impl Tape {
                 reel.frames.append(kept);
             }
             kept.clear();
-            (reel.arrived, reel.late) = (now_ticks(), late);
+            (reel.end, reel.late) = (end, late);
         }
     }
 }
@@ -98,10 +98,10 @@ impl Press {
         let wanted = self.roster.is_listened();
         tape.wanted.store(wanted, Ordering::Relaxed);
         self.frames.clear();
-        let (arrived, late) = {
+        let (end, late) = {
             let mut reel = tape.reel.lock();
             std::mem::swap(&mut reel.frames, &mut self.frames);
-            (reel.arrived, reel.late)
+            (reel.end, reel.late)
         };
         if !wanted || self.frames.is_empty() {
             return Ok(wanted);
@@ -111,7 +111,7 @@ impl Press {
             None => frames.extend_from_slice(&self.frames),
             Some(converter) => convert(converter, &self.frames, &mut frames)?,
         }
-        let time = self.clock.place(arrived, frames.len());
+        let time = self.clock.place(end, frames.len());
         let late = (late as f64 * TICKS_PER_SECOND as f64 / self.rate) as i64;
         if dsp::peak(&frames) > 0.0 {
             self.roster.hand_over(|| Processed {
@@ -166,7 +166,7 @@ mod tests {
             .collect();
         let mut kept = reel();
         for block in note.chunks(441) {
-            tape.record(&mut kept, block, 0);
+            tape.record(&mut kept, block, crate::system::now_ticks(), 0);
             press.run(&tape, ChannelId::GAME).expect("bloc");
         }
         let heard: Vec<Frame> = blocks.try_iter().flat_map(|block| block.frames).collect();
