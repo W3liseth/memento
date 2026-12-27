@@ -79,7 +79,10 @@ fn microphone(session: &Session, take: &Take) -> Result<()> {
             );
             take.report(session, Some(&problem));
             // Un Mac surchargé ouvre parfois un micro qui reste muet : autant le rouvrir.
-            return Ok(());
+            if std::env::var_os("ESSAI_GARDER").is_none() {
+                return Ok(());
+            }
+            works = false;
         }
         if Instant::now() >= next_check {
             next_check = Instant::now() + CHECK;

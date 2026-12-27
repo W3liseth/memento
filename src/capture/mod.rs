@@ -995,7 +995,19 @@ pub(crate) mod tests {
             matches!(replay.status().state, State::Running(_))
         });
         std::thread::sleep(Duration::from_secs(8));
-        assert_eq!(replay.status().audio_warning, None);
+        if let Some(warning) = replay.status().audio_warning {
+            println!("AVERTI {warning}");
+            let _ = Program::new("killall").arg("yes").status();
+            let since = Instant::now();
+            while since.elapsed() < Duration::from_secs(60) {
+                if replay.status().audio_warning.is_none() {
+                    println!("RETABLI en {:.1} s", since.elapsed().as_secs_f64());
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            panic!("PAS RETABLI : {:?}", replay.status().audio_warning);
+        }
         let Event::Saved { path, duration } = clip(&replay) else {
             panic!("clip refusé");
         };

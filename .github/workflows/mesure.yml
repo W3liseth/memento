@@ -1,0 +1,32 @@
+# Provisoire : le micro revient-il quand la charge retombe ?
+name: Mesure
+on:
+  push:
+    paths: [.github/workflows/mesure.yml]
+permissions:
+  contents: read
+jobs:
+  mesure:
+    runs-on: macos-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        mac: [1, 2]
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: sh installeurs/essai-macos-son.sh || true
+      - run: |
+          program=$(sh installeurs/essai-macos-programme.sh)
+          one() {
+            [ "$(pgrep -x yes | wc -l)" -ge 3 ] || for i in 1 2 3; do yes > /dev/null & done
+            MEMENTO_DATA_DIR=$(mktemp -d); export MEMENTO_DATA_DIR
+            perl -e 'alarm shift; exec @ARGV' 150 "$program" --ignored --exact --nocapture capture::tests::a_clip_keeps_the_sound_of_each_channel > sortie.txt 2>&1 || true
+            echo "ESSAI $1 : $(grep 'images par' sortie.txt) $(grep 'saut [0-9]' sortie.txt | sed 's/.*saut//' | tr '\n' ' ') $(grep 'AVERTI\|RETABLI' sortie.txt | cut -c1-90 | tr '\n' ' ') $(grep -A2 panicked sortie.txt | tail -2 | tr '\n' ' ')"
+            rm -rf "$MEMENTO_DATA_DIR"
+          }
+          for i in $(seq 1 18); do one "rouvrir"; ESSAI_GARDER=1 one "garder"; done
+          killall yes || true
