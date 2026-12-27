@@ -1002,6 +1002,11 @@ pub(crate) mod tests {
         println!("{} · {duration:?}", path.display());
 
         let movie = Movie::open(&path).expect("clip");
+        let pictures = movie.video().expect("images").samples.len();
+        let rate = pictures as f64 / duration.as_secs_f64();
+        println!("{rate:.1} images par seconde");
+        // Les machines d'essai de Windows et de Linux encodent parfois sans carte graphique.
+        assert!(!cfg!(target_os = "macos") || rate > 50.0, "clip saccadé");
         let mut levels = std::collections::BTreeMap::new();
         for track in movie.audio() {
             let mut stream = Stream::open(&path, track).expect("piste");

@@ -88,8 +88,6 @@ jobs:
       - name: Essai des clips macOS
         if: runner.os == 'macOS'
         run: bash installeurs/essai-macos-clips.sh
-        # Provisoire : voir aussi le vrai programme pendant qu'un essai échoue.
-        continue-on-error: true
       - name: Essai du mixage Linux
         if: runner.os == 'Linux'
         run: |

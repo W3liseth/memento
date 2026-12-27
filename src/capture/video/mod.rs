@@ -117,21 +117,13 @@ pub(super) fn run(session: &Session) -> Result<()> {
     let mut has_picture = false;
     let mut second = Instant::now();
     let mut encoded = 0u32;
-    // Mesure provisoire.
-    let (mut turns, mut late, mut fresh, mut refused) = (0u32, 0u128, 0u32, 0u32);
-    let mut worst = [Duration::ZERO; 3];
-    let mut lag = (Duration::ZERO, Duration::ZERO);
 
     while !session.is_stopping() {
         let due = started + Duration::from_secs(frame_index) / config.fps;
         sleep_until(due);
         // En retard de plus d'une image : on saute les échéances passées au lieu d'accélérer.
-        let asleep = due.elapsed();
-        lag = (lag.0 + asleep, lag.1.max(asleep));
         let behind = due.elapsed().as_nanos() / interval.as_nanos();
         frame_index += behind as u64;
-        (turns, late) = (turns + 1, late + behind);
-        let step = Instant::now();
         let time = origin + (frame_index as i64) * TICKS_PER_SECOND / i64::from(config.fps);
         frame_index += 1;
 
@@ -146,17 +138,13 @@ pub(super) fn run(session: &Session) -> Result<()> {
             )
         };
         recorder.pump(&mut store)?;
-        worst[0] = worst[0].max(step.elapsed());
-        let step = Instant::now();
 
         if recorder.is_ready()
             && let Some(frame) = grabber.latest(&studio)?
         {
             recorder.load(frame)?;
             has_picture = true;
-            fresh += 1;
         }
-        worst[1] = worst[1].max(step.elapsed());
         if has_picture {
             // L'encodeur vient parfois de libérer une place : on lui laisse une demi-image.
             let patience = Instant::now() + interval / 2;
@@ -165,11 +153,7 @@ pub(super) fn run(session: &Session) -> Result<()> {
                 recorder.pump(&mut store)?;
             }
             if recorder.is_ready() {
-                let step = Instant::now();
                 recorder.submit(time, frame_ticks, &mut store)?;
-                worst[2] = worst[2].max(step.elapsed());
-            } else {
-                refused += 1;
             }
             if session.live.lock().is_none() {
                 *session.live.lock() = Some(live.clone());
@@ -183,15 +167,6 @@ pub(super) fn run(session: &Session) -> Result<()> {
             session
                 .fps_milli
                 .store((rate * 1000.0) as u32, Ordering::Relaxed);
-            if cfg!(test) {
-                eprintln!(
-                    "MESURE {encoded} encodées, {turns} tours, {late} sautés, {fresh} neuves, {refused} refusées, pire {worst:?}, réveil en retard de {:?} (pire {:?})",
-                    lag.0 / turns.max(1),
-                    lag.1
-                );
-            }
-            (turns, late, fresh, refused, worst) = (0, 0, 0, 0, [Duration::ZERO; 3]);
-            lag = (Duration::ZERO, Duration::ZERO);
             encoded = 0;
             second = Instant::now();
 
