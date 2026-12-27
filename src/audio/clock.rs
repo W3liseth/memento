@@ -30,12 +30,7 @@ impl Clock {
             Some(next) if (arrived - next).abs() < Self::GAP => {
                 next + (arrived - next) / Self::STEP
             }
-            _ => {
-                if cfg!(test) && self.next.is_some() {
-                    eprintln!("REPRISE {} ms", (arrived - self.next.unwrap_or(0)) / 10_000);
-                }
-                arrived
-            }
+            _ => arrived,
         };
         self.next = Some(start + duration);
         start

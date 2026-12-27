@@ -22,7 +22,7 @@ pub(super) fn prepare() -> Result<Ready> {
     Ok(Ready)
 }
 
-/// Rend `Ok` à l'arrêt demandé, et quand le micro par défaut change.
+/// Rend `Ok` à l'arrêt demandé, et quand le micro est à rouvrir : muet, ou plus celui par défaut.
 pub(super) fn capture(session: &Session, take: &Take) -> Result<()> {
     match take.input {
         AudioInput::Microphone => microphone(session, take),
@@ -42,12 +42,11 @@ pub(super) fn capture(session: &Session, take: &Take) -> Result<()> {
 
 fn microphone(session: &Session, take: &Take) -> Result<()> {
     let microphone = Microphone::open()?;
-    take.report(session, None);
     let mut studio = Studio::default();
     let mut clock = Clock::default();
     let mut next_check = Instant::now() + CHECK;
     let mut heard = Instant::now();
-    let mut deaf = false;
+    let mut works = false;
     while !take.is_stopping(session) {
         if let Some((end, mut frames)) = microphone.listen(Duration::from_millis(200))? {
             let time = clock.place(end, frames.len());
@@ -55,6 +54,10 @@ fn microphone(session: &Session, take: &Take) -> Result<()> {
             // Un vrai micro a toujours un souffle.
             if frames.as_flattened().iter().any(|sample| *sample != 0.0) {
                 heard = Instant::now();
+                if !works {
+                    works = true;
+                    take.report(session, None);
+                }
             }
             let late = if microphone.is_treated() {
                 0
@@ -70,12 +73,13 @@ fn microphone(session: &Session, take: &Take) -> Result<()> {
                     .context("écriture du son")?;
             }
         }
-        if deaf != (heard.elapsed() > DEAF) {
-            deaf = !deaf;
+        if heard.elapsed() > DEAF {
             let problem = anyhow!(
                 "aucun son. S'il n'est pas coupé, autoriser Memento dans Réglages Système > Confidentialité et sécurité > Micro"
             );
-            take.report(session, deaf.then_some(&problem));
+            take.report(session, Some(&problem));
+            // Un Mac surchargé ouvre parfois un micro qui reste muet : autant le rouvrir.
+            return Ok(());
         }
         if Instant::now() >= next_check {
             next_check = Instant::now() + CHECK;

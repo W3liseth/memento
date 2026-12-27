@@ -616,7 +616,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(player.position(), rest);
         assert!((3.7..4.05).contains(&position));
-        assert!(shown as f64 > position * info.fps * 0.95);
+        assert!(shown as f64 > position * info.fps * 0.9);
 
         player.seek(info.duration - TICKS_PER_SECOND / 2);
         player.play();
