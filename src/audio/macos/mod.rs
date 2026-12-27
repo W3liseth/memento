@@ -600,7 +600,7 @@ mod tests {
 
     /// Une note de `level` jouée par un autre programme.
     fn note(level: f32) -> Playing {
-        let count = 48_000u32 * 40;
+        let count = 48_000u32 * 60;
         let mut wave = Vec::new();
         wave.extend_from_slice(b"RIFF");
         wave.extend_from_slice(&(36 + count * 2).to_le_bytes());
@@ -680,11 +680,43 @@ mod tests {
             c.effects.boost_gain = 6.0;
         });
         let direct = heard(&|c| c.effects.boost = false);
+        let equalized = heard(&|c| {
+            c.effects.equalizer = true;
+            c.effects.tone = [0.0, -12.0, 0.0];
+        });
+        let effects = Effects {
+            equalizer: true,
+            tone: [0.0, -12.0, 0.0],
+            ..Effects::default()
+        };
+        let curve = crate::audio::dsp::curve(&effects, &[440.0])[0];
+        // La sortie par défaut change : seul un canal qui a choisi BlackHole s'y entend encore.
+        let (elsewhere, _) = hal::devices(OUTPUT)
+            .expect("sorties")
+            .into_iter()
+            .find(|(d, _)| *d != device)
+            .expect("une seconde sortie");
+        mixer.set_default_output(elsewhere.id);
+        let left = heard(&|c| c.effects.equalizer = false);
+        let id = device.id.clone();
+        let routed = heard(&|c| c.device = Some(id.clone()));
+        mixer.set_default_output(device.id.clone());
         let lowered = heard(&|c| c.volume = 0.5);
         drop(mixer);
         std::thread::sleep(Duration::from_millis(500));
         let after = meter.level();
         println!("niveau montré : {shown}, laissé tel quel : {untouched}, après : {after}");
+
+        let mut other = std::process::Command::new(std::env::current_exe().expect("programme"));
+        let name = "audio::macos::tests::a_mixer_that_will_be_killed";
+        let other = other.args(["--ignored", "--exact", name]).spawn();
+        let mut other = Playing(other.expect("second Memento"));
+        std::thread::sleep(Duration::from_secs(5));
+        let held = meter.level();
+        other.0.kill().expect("arrêt brutal");
+        std::thread::sleep(Duration::from_secs(1));
+        let released = meter.level();
+        println!("second Memento : {held}, puis arrêté brutalement : {released}");
 
         let near = |level: f32, expected: f32| (level - expected).abs() < 0.03;
         assert!(near(shown, 0.2), "niveau affiché");
@@ -693,7 +725,28 @@ mod tests {
         assert!(muted < 0.001, "canal muet");
         assert!(near(boosted, 0.4), "boost de 6 dB");
         assert!(near(direct, 0.2), "effet éteint");
+        let expected = 0.2 * crate::audio::dsp::from_db(curve);
+        assert!(expected < 0.15 && near(equalized, expected), "égaliseur");
+        assert!(left < 0.001, "le canal suit la sortie par défaut");
+        assert!(near(routed, 0.2), "sortie choisie pour le canal");
         assert!(near(lowered, 0.1), "volume du canal, de nouveau");
         assert!(near(after, 0.2), "Memento fermé, l'application s'entend");
+        assert!(near(held, 0.05), "volume tenu par le second Memento");
+        assert!(near(released, 0.2), "arrêt brutal, l'application s'entend");
+    }
+
+    /// Lancé, puis tué, par le test ci-dessus.
+    #[test]
+    #[ignore = "ne sert qu'à l'essai du mixeur"]
+    fn a_mixer_that_will_be_killed() {
+        let mut config = Config::default();
+        let rule = AppRule {
+            channel: Some(ChannelId::MEDIA),
+            trim: 0.25,
+            routed: None,
+        };
+        config.apps.insert("afplay".to_owned(), rule);
+        let _mixer = Mixer::spawn(MixPlan::from_config(&config)).expect("mixeur");
+        std::thread::sleep(Duration::from_secs(20));
     }
 }
