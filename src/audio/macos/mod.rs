@@ -789,10 +789,11 @@ pub(crate) mod tests {
 
         let mut other = std::process::Command::new(std::env::current_exe().expect("programme"));
         let name = "audio::macos::tests::a_mixer_that_will_be_killed";
-        let other = other.args(["--ignored", "--exact", name]).spawn();
-        let mut other = Playing(other.expect("second Memento"));
-        std::thread::sleep(Duration::from_secs(5));
-        let held = meter.level();
+        let other = other.args(["--ignored", "--exact", "--nocapture", name]);
+        let mut other = Playing(other.spawn().expect("second Memento"));
+        let start: Vec<f32> = (0..12).map(|_| meter.level()).collect();
+        println!("démarrage du second Memento : {start:.3?}");
+        let held = start[start.len() - 1];
         other.0.kill().expect("arrêt brutal");
         std::thread::sleep(Duration::from_secs(1));
         let released = meter.level();
@@ -815,44 +816,6 @@ pub(crate) mod tests {
         assert!(near(released, 0.2), "arrêt brutal, l'application s'entend");
     }
 
-    /// Provisoire : le même démarrage, 25 fois.
-    #[test]
-    #[ignore = "provisoire"]
-    fn a_mixer_starts_every_time() {
-        let (_, object) = hal::devices(OUTPUT)
-            .expect("sorties")
-            .into_iter()
-            .find(|(device, _)| device.name.contains("BlackHole"))
-            .expect("BlackHole");
-        hal::default_device(OUTPUT).set(object).expect("sortie");
-        hal::set_volume(object, OUTPUT, 1.0).expect("volume");
-        let meter = lane::Meter::open(object).expect("écoute");
-        for turn in 0..45 {
-            let playing = (turn % 6 == 0).then(|| note(0.2));
-            if let Some(playing) = playing {
-                std::mem::forget(playing);
-                std::thread::sleep(Duration::from_secs(2));
-            }
-            let mut other = std::process::Command::new(std::env::current_exe().expect("programme"));
-            let name = "audio::macos::tests::a_mixer_that_will_be_killed";
-            let other = other
-                .args(["--ignored", "--exact", "--nocapture", name])
-                .spawn();
-            let other = Playing(other.expect("second Memento"));
-            let levels: Vec<String> = (0..14).map(|_| format!("{:.2}", meter.level())).collect();
-            println!("TOUR {turn} : {}", levels.join(" "));
-            drop(other);
-            std::thread::sleep(Duration::from_millis(if turn % 2 == 0 {
-                100
-            } else {
-                1000
-            }));
-            if turn % 6 == 5 {
-                let _ = std::process::Command::new("killall").arg("afplay").status();
-            }
-        }
-    }
-
     /// Lancé, puis tué, par le test ci-dessus.
     #[test]
     #[ignore = "ne sert qu'à l'essai du mixeur"]
@@ -864,7 +827,15 @@ pub(crate) mod tests {
             routed: None,
         };
         config.apps.insert("afplay".to_owned(), rule);
-        let _mixer = Mixer::spawn(MixPlan::from_config(&config)).expect("mixeur");
-        std::thread::sleep(Duration::from_secs(20));
+        let mixer = Mixer::spawn(MixPlan::from_config(&config)).expect("mixeur");
+        for _ in 0..40 {
+            std::thread::sleep(Duration::from_millis(500));
+            let snapshot = mixer.snapshot();
+            let level = snapshot.levels.get(&ChannelId::MEDIA);
+            println!(
+                "  second Memento : {level:?}, erreur : {:?}",
+                snapshot.error
+            );
+        }
     }
 }
