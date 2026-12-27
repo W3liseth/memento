@@ -1,4 +1,5 @@
-//! Traitement du son, sans rien savoir de Windows : stéréo, 48 kHz, en virgule flottante.
+//! Traitement du son, sans rien savoir du système : stéréo, en virgule flottante. À 48 kHz sous
+//! Windows, qui convertit lui-même ; à la fréquence de la sortie sous macOS.
 
 use std::collections::VecDeque;
 use std::f64::consts::TAU;
@@ -16,8 +17,8 @@ pub(crate) fn from_db(db: f32) -> f32 {
 }
 
 /// Part du chemin parcourue à chaque trame pour rejoindre une cible en `seconds`.
-fn pace(seconds: f32) -> f32 {
-    1.0 - (-1.0 / (seconds * RATE as f32)).exp()
+fn pace(seconds: f32, rate: f64) -> f32 {
+    1.0 - (-1.0 / (seconds * rate as f32)).exp()
 }
 
 #[derive(Clone, Copy)]
@@ -36,8 +37,8 @@ struct Biquad {
 }
 
 impl Biquad {
-    fn new(shape: Shape, band: Band) -> Self {
-        let w = TAU * f64::from(band.frequency).clamp(10.0, RATE * 0.45) / RATE;
+    fn new(shape: Shape, band: Band, rate: f64) -> Self {
+        let w = TAU * f64::from(band.frequency).clamp(10.0, rate * 0.45) / rate;
         let (sin, cos) = w.sin_cos();
         let q = match shape {
             // Au-delà, un plateau ferait une bosse avant de monter.
@@ -165,24 +166,26 @@ pub(crate) fn curve(effects: &Effects, frequencies: &[f32]) -> Vec<f32> {
     let filters: Vec<Biquad> = bands_of(&effects)
         .into_iter()
         .zip(SHAPES)
-        .map(|(band, shape)| Biquad::new(shape, band))
+        .map(|(band, shape)| Biquad::new(shape, band, RATE))
         .collect();
     let total = |f: &f32| filters.iter().map(|b| b.response(*f)).sum();
     frequencies.iter().map(total).collect()
 }
 
 struct Equalizer {
+    rate: f64,
     bands: [Band; FILTERS],
     filters: [Biquad; FILTERS],
     memory: [[Memory; 2]; FILTERS],
 }
 
 impl Equalizer {
-    fn new() -> Self {
+    fn new(rate: f64) -> Self {
         let bands = bands_of(&Effects::default());
         Self {
+            rate,
             bands,
-            filters: std::array::from_fn(|i| Biquad::new(SHAPES[i], bands[i])),
+            filters: std::array::from_fn(|i| Biquad::new(SHAPES[i], bands[i], rate)),
             memory: [[Memory::default(); 2]; FILTERS],
         }
     }
@@ -205,7 +208,7 @@ impl Equalizer {
                     band.frequency *= (target.frequency / band.frequency).powf(STEP);
                     band.q += (target.q - band.q) * STEP;
                 }
-                self.filters[index] = Biquad::new(SHAPES[index], *band);
+                self.filters[index] = Biquad::new(SHAPES[index], *band, self.rate);
             }
             if band.gain == 0.0 {
                 self.memory[index] = Default::default();
@@ -222,8 +225,9 @@ impl Equalizer {
 }
 
 /// Garde un volume d'écoute régulier, sans pomper : il suit le niveau moyen, pas les crêtes.
-#[derive(Default)]
 struct Leveler {
+    /// Trames de 2 ms, le pas auquel il se corrige.
+    chunk: usize,
     power: f32,
     /// Correction actuelle, en décibels.
     gain: f32,
@@ -236,12 +240,21 @@ impl Leveler {
     const FLOOR: f32 = -52.0;
     const REACH: f32 = 15.0;
 
+    fn new(rate: f64) -> Self {
+        Self {
+            chunk: ((rate * 0.002).round() as usize).max(1),
+            power: 0.0,
+            gain: 0.0,
+            applied: 0.0,
+        }
+    }
+
     fn run(&mut self, block: &mut [Frame], amount: f32) {
         if amount == 0.0 && self.gain == 0.0 {
-            *self = Self::default();
+            (self.power, self.applied) = (0.0, 0.0);
             return;
         }
-        for chunk in block.chunks_mut(96) {
+        for chunk in block.chunks_mut(self.chunk) {
             let mean =
                 chunk.iter().map(|[l, r]| l * l + r * r).sum::<f32>() / (2.0 * chunk.len() as f32);
             // Un bruit soudain se corrige vite, un retour au calme lentement.
@@ -263,7 +276,7 @@ impl Leveler {
 }
 
 /// Multiplie un bloc en glissant de l'ancien volume au nouveau. Zéro veut dire « jamais posé ».
-fn ramp(block: &mut [Frame], from: &mut f32, to: f32) {
+pub(crate) fn ramp(block: &mut [Frame], from: &mut f32, to: f32) {
     let start = if *from == 0.0 { to } else { *from };
     let step = (to - start) / block.len().max(1) as f32;
     for (index, frame) in block.iter_mut().enumerate() {
@@ -279,6 +292,7 @@ const LOOKAHEAD: usize = 96;
 /// Empêche toute saturation. Il voit les crêtes 2 ms avant de les laisser sortir et baisse le
 /// volume juste assez, sans déformer l'onde.
 struct Limiter {
+    release: f32,
     delay: VecDeque<Frame>,
     /// Minimum glissant de la réduction demandée : instant et valeur.
     lowest: VecDeque<(u64, f32)>,
@@ -291,8 +305,9 @@ struct Limiter {
 impl Limiter {
     const CEILING: f32 = 0.97;
 
-    fn new() -> Self {
+    fn new(rate: f64) -> Self {
         Self {
+            release: pace(0.09, rate),
             delay: VecDeque::from(vec![[0.0; 2]; LOOKAHEAD - 1]),
             lowest: VecDeque::with_capacity(LOOKAHEAD + 1),
             recent: VecDeque::from(vec![1.0; LOOKAHEAD]),
@@ -303,7 +318,6 @@ impl Limiter {
     }
 
     fn run(&mut self, block: &mut [Frame]) {
-        let release = pace(0.09);
         for frame in block {
             let peak = frame[0].abs().max(frame[1].abs());
             let wanted = if peak > Self::CEILING {
@@ -324,7 +338,7 @@ impl Limiter {
                 self.lowest.pop_front();
             }
             let floor = self.lowest.front().map_or(1.0, |(_, g)| *g);
-            self.envelope = floor.min(self.envelope + (1.0 - self.envelope) * release);
+            self.envelope = floor.min(self.envelope + (1.0 - self.envelope) * self.release);
             self.recent.push_back(self.envelope);
             self.sum += f64::from(self.envelope);
             self.sum -= f64::from(self.recent.pop_front().unwrap_or(1.0));
@@ -339,6 +353,7 @@ impl Limiter {
 
 /// Traitement de la voix : coupe-bas, réduction de bruit, équilibre, sifflantes, compression.
 struct Studio {
+    rate: f64,
     rumble: [Memory; 2],
     denoiser: Option<Denoiser>,
     color: [Memory; 4],
@@ -348,40 +363,89 @@ struct Studio {
     power: f32,
 }
 
+/// RNNoise ne connaît que le 48 kHz : le son y est amené, puis rendu à sa fréquence.
 struct Denoiser {
     state: Box<DenoiseState<'static>>,
     input: Vec<f32>,
     output: VecDeque<f32>,
+    /// Aller et retour ; absents à 48 kHz.
+    bridge: Option<[Resampler; 2]>,
+}
+
+/// Change la fréquence d'une voix, un échantillon à la fois.
+struct Resampler {
+    last: [f32; 4],
+    /// Échantillons d'entrée par échantillon de sortie.
+    step: f64,
+    position: f64,
+}
+
+impl Resampler {
+    fn new(from: f64, to: f64) -> Self {
+        Self {
+            last: [0.0; 4],
+            step: from / to,
+            position: 0.0,
+        }
+    }
+
+    fn push(&mut self, sample: f32, mut out: impl FnMut(f32)) {
+        self.last.rotate_left(1);
+        self.last[3] = sample;
+        while self.position < 1.0 {
+            out(hermite(self.last, self.position as f32));
+            self.position += self.step;
+        }
+        self.position -= 1.0;
+    }
 }
 
 const NOISE_FRAME: usize = DenoiseState::FRAME_SIZE;
 
 impl Denoiser {
-    fn new() -> Self {
+    fn new(rate: f64) -> Self {
+        // Les conversions rendent un échantillon de plus ou de moins selon le bloc : quelques-uns
+        // d'avance évitent d'en manquer.
+        let wait = match rate == RATE {
+            true => NOISE_FRAME,
+            false => (NOISE_FRAME as f64 * rate / RATE).ceil() as usize + 4,
+        };
         Self {
             state: DenoiseState::new(),
             input: Vec::with_capacity(NOISE_FRAME),
-            output: VecDeque::from(vec![0.0; NOISE_FRAME]),
+            output: VecDeque::from(vec![0.0; wait]),
+            bridge: (rate != RATE)
+                .then(|| [Resampler::new(rate, RATE), Resampler::new(RATE, rate)]),
         }
     }
 
     fn run(&mut self, block: &mut [f32]) {
-        let mut cleaned = [0.0; NOISE_FRAME];
-        for sample in block {
-            self.input.push(*sample * 32768.0);
-            if self.input.len() == NOISE_FRAME {
-                self.state.process_frame(&mut cleaned, &self.input);
-                self.output.extend(cleaned.iter().map(|s| s / 32768.0));
-                self.input.clear();
+        let (state, input, output) = (&mut self.state, &mut self.input, &mut self.output);
+        let mut clean = |sample: f32, out: &mut dyn FnMut(f32)| {
+            input.push(sample * 32768.0);
+            if input.len() == NOISE_FRAME {
+                let mut cleaned = [0.0; NOISE_FRAME];
+                state.process_frame(&mut cleaned, input);
+                cleaned.iter().for_each(|s| out(s / 32768.0));
+                input.clear();
             }
-            *sample = self.output.pop_front().unwrap_or_default();
+        };
+        for sample in block {
+            match &mut self.bridge {
+                None => clean(*sample, &mut |s| output.push_back(s)),
+                Some([there, back]) => there.push(*sample, |s| {
+                    clean(s, &mut |s| back.push(s, |s| output.push_back(s)));
+                }),
+            }
+            *sample = output.pop_front().unwrap_or_default();
         }
     }
 }
 
 impl Studio {
-    fn new() -> Self {
+    fn new(rate: f64) -> Self {
         Self {
+            rate,
             rumble: Default::default(),
             denoiser: None,
             color: Default::default(),
@@ -395,14 +459,17 @@ impl Studio {
     fn run(&mut self, block: &mut [f32], effects: &Effects) {
         let amount = effects.studio_amount;
         let band = |frequency, gain, q| Band { frequency, gain, q };
-        let low = Biquad::new(Shape::HighPass, band(80.0, 0.0, 0.707));
+        let low = Biquad::new(Shape::HighPass, band(80.0, 0.0, 0.707), self.rate);
         for memory in &mut self.rumble {
             for sample in block.iter_mut() {
                 *sample = memory.run(&low, *sample);
             }
         }
         if effects.denoise {
-            self.denoiser.get_or_insert_with(Denoiser::new).run(block);
+            let denoiser = self
+                .denoiser
+                .get_or_insert_with(|| Denoiser::new(self.rate));
+            denoiser.run(block);
         } else {
             self.denoiser = None;
         }
@@ -414,14 +481,15 @@ impl Studio {
             (Shape::Peak, band(4200.0, 4.0 * amount, 0.8)),
             (Shape::HighShelf, band(9500.0, 3.5 * amount, 0.7)),
         ]
-        .map(|(shape, band)| Biquad::new(shape, band));
+        .map(|(shape, band)| Biquad::new(shape, band, self.rate));
         for (filter, memory) in color.iter().zip(&mut self.color) {
             for sample in block.iter_mut() {
                 *sample = memory.run(filter, *sample);
             }
         }
 
-        let sharp = Biquad::new(Shape::HighPass, band(5500.0, 0.0, 0.707));
+        let sharp = Biquad::new(Shape::HighPass, band(5500.0, 0.0, 0.707), self.rate);
+        let pace = |seconds| pace(seconds, self.rate);
         let (rise, fall) = (pace(0.001), pace(0.05));
         let (attack, release) = (pace(0.006), pace(0.16));
         for sample in block {
@@ -464,6 +532,7 @@ impl Studio {
 
 /// Toute la chaîne d'un canal, dans l'ordre où le son la traverse.
 pub(crate) struct Chain {
+    rate: f64,
     studio: Option<Studio>,
     equalizer: Equalizer,
     leveler: Leveler,
@@ -473,11 +542,12 @@ pub(crate) struct Chain {
 }
 
 impl Chain {
-    pub fn new() -> Self {
+    fn new(rate: f64) -> Self {
         Self {
+            rate,
             studio: None,
-            equalizer: Equalizer::new(),
-            leveler: Leveler::default(),
+            equalizer: Equalizer::new(rate),
+            leveler: Leveler::new(rate),
             boost: 0.0,
             width: 1.0,
             mono: Vec::new(),
@@ -489,7 +559,7 @@ impl Chain {
             // Une voix vient d'une seule bouche : les deux côtés sont réunis.
             self.mono.clear();
             self.mono.extend(block.iter().map(|[l, r]| (l + r) / 2.0));
-            let studio = self.studio.get_or_insert_with(Studio::new);
+            let studio = self.studio.get_or_insert_with(|| Studio::new(self.rate));
             studio.run(&mut self.mono, effects);
             for (frame, &sample) in block.iter_mut().zip(&self.mono) {
                 *frame = [sample; 2];
@@ -536,6 +606,7 @@ impl Chain {
 
 /// Une ou plusieurs chaînes à la suite, un volume, puis le limiteur.
 pub(crate) struct Processor {
+    rate: f64,
     chains: Vec<Chain>,
     volume: f32,
     limiter: Limiter,
@@ -543,10 +614,16 @@ pub(crate) struct Processor {
 
 impl Processor {
     pub fn new() -> Self {
+        Self::at(RATE)
+    }
+
+    /// Pour un son qui n'est pas à 48 kHz.
+    pub fn at(rate: f64) -> Self {
         Self {
+            rate,
             chains: Vec::new(),
             volume: 0.0,
-            limiter: Limiter::new(),
+            limiter: Limiter::new(rate),
         }
     }
 
@@ -559,7 +636,7 @@ impl Processor {
         let mut used = 0;
         for effects in effects {
             if used == self.chains.len() {
-                self.chains.push(Chain::new());
+                self.chains.push(Chain::new(self.rate));
             }
             self.chains[used].run(block, effects);
             used += 1;
@@ -791,6 +868,46 @@ mod tests {
         let before = level(&sound);
         let after = level(&run(&mut Processor::new(), &effects, sound));
         assert!(after < before - 25.0, "{before} puis {after}");
+    }
+
+    /// macOS donne le son à la fréquence de la sortie : le réglage doit rester le même.
+    #[test]
+    fn effects_do_not_depend_on_the_sample_rate() {
+        let mut effects = Effects {
+            equalizer: true,
+            studio: true,
+            denoise: false,
+            studio_amount: 0.0,
+            ..Effects::default()
+        };
+        effects.tone = [0.0, 9.0, 0.0];
+        for rate in [44_100.0, 96_000.0] {
+            for frequency in [300.0, 1800.0, 6000.0] {
+                let heard = |rate: f64| {
+                    // Même note, vue par une horloge différente.
+                    let sound = tone(frequency * RATE / rate, 0.05, 1.0);
+                    level(&run(&mut Processor::at(rate), &effects, sound))
+                };
+                let gap = to_db(heard(rate)) - to_db(heard(RATE));
+                assert!(
+                    gap.abs() < 0.5,
+                    "{rate} Hz, note de {frequency} Hz : {gap} dB"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_denoiser_keeps_its_pace_at_any_rate() {
+        for rate in [16_000.0, 44_100.0, 48_000.0, 96_000.0] {
+            let mut denoiser = Denoiser::new(rate);
+            let waiting = denoiser.output.len();
+            for _ in 0..200 {
+                denoiser.run(&mut [0.1; 512]);
+                let left = denoiser.output.len();
+                assert!((1..=2 * waiting).contains(&left), "{rate} Hz : {left}");
+            }
+        }
     }
 
     #[test]

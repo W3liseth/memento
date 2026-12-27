@@ -22,6 +22,14 @@ const CHAT: &[&str] = &[
     "element",
     "ts3client_win64",
     "teamspeak",
+    // macOS nomme une application comme son dossier.
+    "zoom.us",
+    "microsoft teams",
+    "facetime",
+    "teamspeak 3",
+    "teamspeak 3 client",
+    "discord ptb",
+    "discord canary",
 ];
 
 const MEDIA: &[&str] = &[
@@ -53,25 +61,36 @@ const MEDIA: &[&str] = &[
     "wmplayer",
     "stremio",
     "qobuz",
+    "safari",
+    "google chrome",
+    "microsoft edge",
+    "brave browser",
+    "opera gx",
+    "music",
+    "tv",
+    "podcasts",
+    "quicktime player",
+    "iina",
 ];
 
 const GAME_FOLDERS: &[&str] = &[
-    "\\steamapps\\common\\",
-    "\\epic games\\",
-    "\\riot games\\",
-    "\\xboxgames\\",
-    "\\gog games\\",
-    "\\gog galaxy\\games\\",
-    "\\ubisoft game launcher\\games\\",
-    "\\ea games\\",
-    "\\rockstar games\\",
-    "\\battlestate games\\",
+    "/steamapps/common/",
+    "/epic games/",
+    "/riot games/",
+    "/xboxgames/",
+    "/gog games/",
+    "/gog galaxy/games/",
+    "/ubisoft game launcher/games/",
+    "/ea games/",
+    "/rockstar games/",
+    "/battlestate games/",
 ];
 
 const LAUNCHERS: &[&str] = &[
     "steam",
     "steamwebhelper",
     "epicgameslauncher",
+    "epic games launcher",
     "riotclientservices",
     "riotclientux",
     "wallpaper32",
@@ -99,7 +118,7 @@ fn is_in_game_folder(stem: &str, path: &Path) -> bool {
     if LAUNCHERS.contains(&stem) {
         return false;
     }
-    let path = path.to_string_lossy().to_lowercase();
+    let path = path.to_string_lossy().to_lowercase().replace('\\', "/");
     GAME_FOLDERS.iter().any(|folder| path.contains(folder))
 }
 
@@ -119,6 +138,10 @@ mod tests {
         let hunt =
             Path::new(r"D:\SteamLibrary\steamapps\common\Hunt Showdown 1896\bin\HuntGame.exe");
         assert_eq!(classify("huntgame.exe", Some(hunt)), Some(ChannelId::GAME));
+        let hades = "/Users/a/Library/Application Support/Steam/steamapps/common/Hades/Hades.app";
+        let hades = Some(Path::new(hades));
+        assert_eq!(classify("hades", hades), Some(ChannelId::GAME));
+        assert_eq!(classify("google chrome", None), Some(ChannelId::MEDIA));
     }
 
     #[test]

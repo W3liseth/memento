@@ -14,6 +14,7 @@ use crate::effects::{
     BANDS, Band, Effects, FLAT, HIGHEST, LISTENING, LOWEST, MAX_BOOST, MAX_GAIN, MAX_Q, MIN_Q,
     Preset, SPEAKING,
 };
+use crate::system;
 
 const GAP: f32 = 12.0;
 
@@ -73,7 +74,9 @@ impl App {
     /// Où part le micro traité : les clips toujours, les autres applications par un câble virtuel.
     fn microphone_route(&mut self, ui: &mut Ui) {
         widgets::section(ui, "Où s'entend le micro traité", |ui| {
-            hint(ui, "Dans les clips, sans rien faire de plus.");
+            if cfg!(windows) {
+                hint(ui, "Dans les clips, sans rien faire de plus.");
+            }
             widgets::switch(ui, &mut self.mixer_ui.monitor, "S'écouter, au casque");
             ui.separator();
             let cables: Vec<_> = self
@@ -82,18 +85,23 @@ impl App {
                 .iter()
                 .filter(|d| is_virtual(d))
                 .collect();
-            if cfg!(not(windows)) {
-                return;
-            }
+            // Le câble virtuel gratuit le plus courant sur chaque système.
+            let (cable, site) = if cfg!(target_os = "macos") {
+                ("BlackHole", "https://existential.audio/blackhole/")
+            } else {
+                ("VB-CABLE", "https://vb-audio.com/Cable/")
+            };
             if cables.is_empty() && self.config.microphone.cable.is_none() {
                 hint(
                     ui,
-                    "Pour Discord ou un jeu, Windows demande un micro virtuel, que Memento ne peut pas créer. Installer VB-CABLE (gratuit) fera apparaître ici le choix du câble.",
+                    &format!(
+                        "Pour Discord ou un jeu, {} demande un micro virtuel, que Memento ne peut pas créer. Installer {cable} (gratuit) fera apparaître ici le choix du câble.",
+                        system::NAME
+                    ),
                 );
-                if widgets::button(ui, Some(icons::ARROW_SQUARE_OUT), "Site de VB-CABLE").clicked()
-                {
-                    ui.ctx()
-                        .open_url(egui::OpenUrl::new_tab("https://vb-audio.com/Cable/"));
+                let label = format!("Site de {cable}");
+                if widgets::button(ui, Some(icons::ARROW_SQUARE_OUT), &label).clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(site));
                 }
                 return;
             }
@@ -122,12 +130,13 @@ impl App {
                     }
                 }
             });
-            let shown = name(&self.audio.inputs, &route.source, "Celui de Windows");
+            let default = format!("Celui de {}", system::NAME);
+            let shown = name(&self.audio.inputs, &route.source, &default);
             let button = widgets::dropdown_on(ui, "Micro à traiter", &shown, TEXT, raised());
             Popup::menu(&button).show(|ui| {
                 theme::menu(ui);
                 let usual = route.source.is_none();
-                if ui.selectable_label(usual, "Celui de Windows").clicked() {
+                if ui.selectable_label(usual, &default).clicked() {
                     route.source = None;
                 }
                 for device in self.audio.inputs.iter().filter(|d| !is_virtual(d)) {
@@ -149,7 +158,11 @@ fn note(ui: &mut Ui, id: ChannelId) {
     let text = if id == ChannelId::MASTER {
         "Les effets de Master s'ajoutent à ceux de chaque canal. Les sons système n'y passent pas."
     } else {
-        "Un effet allumé retarde le son du canal de 50 à 100 ms, selon la sortie. Tout éteindre rend le son direct."
+        if cfg!(windows) {
+            "Un effet allumé retarde le son du canal de 50 à 100 ms, selon la sortie. Tout éteindre rend le son direct."
+        } else {
+            "Un effet allumé retarde un peu le son du canal. Tout éteindre, volumes à 100 %, rend le son direct."
+        }
     };
     hint(ui, text);
 }

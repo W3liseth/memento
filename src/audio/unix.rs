@@ -1,4 +1,4 @@
-//! macOS et Linux : aucun moteur pour l'instant. Le thread le dit, puis attend la fermeture.
+//! Linux : aucun moteur pour l'instant. Le thread le dit, puis attend la fermeture.
 
 use std::sync::mpsc::Receiver;
 

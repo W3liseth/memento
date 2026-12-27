@@ -24,17 +24,18 @@ La recherche automatique se coupe dans Réglages > Version. Les nouveautés de l
 
 ## Systèmes
 
-Memento compile pour Windows, macOS et Linux, **mais le mixage, l'enregistrement et le lecteur n'existent pour l'instant que sous Windows** (10 2004 ou plus récent). Ailleurs, l'interface s'ouvre et le dit là où il manque quelque chose. La suite de ce document décrit la version Windows.
+Memento compile pour Windows, macOS et Linux. **Le mixage existe sous Windows et macOS ; l'enregistrement et le lecteur n'existent pour l'instant que sous Windows** (10 2004 ou plus récent). Ailleurs, l'interface s'ouvre et le dit là où il manque quelque chose. La suite de ce document décrit la version Windows ; ce qui change sur Mac est dans [Mixage sous macOS](#mixage-sous-macos).
 
-| | Windows | macOS et Linux |
-| --- | --- | --- |
-| Mixage, effets, Micro Studio | oui | non |
-| Tampon, clips, raccourcis globaux | oui | non |
-| Lecteur et éditeur | oui | non : un clip s'ouvre dans le lecteur du bureau |
-| Liste des clips : recherche, favoris, renommage, corbeille, copie | oui | oui, sans vignettes |
-| Couleurs de l'interface | oui | oui |
-| Barre de titre intégrée, transparence, zone de notification, démarrage automatique | oui | non |
-| Place de la fenêtre retrouvée | écran, position et taille | taille |
+| | Windows | macOS | Linux |
+| --- | --- | --- | --- |
+| Mixage et effets | oui | macOS 14.2 ou plus récent | non |
+| Micro Studio | oui | oui, sans les clips | non |
+| Tampon, clips, raccourcis globaux | oui | non | non |
+| Lecteur et éditeur | oui | non : un clip s'ouvre dans le lecteur du bureau | non : idem |
+| Liste des clips : recherche, favoris, renommage, corbeille, copie | oui | oui, sans vignettes | oui, sans vignettes |
+| Couleurs de l'interface | oui | oui | oui |
+| Barre de titre intégrée, transparence, zone de notification, démarrage automatique | oui | non | non |
+| Place de la fenêtre retrouvée | écran, position et taille | taille | taille |
 
 ## Compiler
 
@@ -90,6 +91,18 @@ Sur l'onglet Micro, « Micro Studio » coupe les grondements, réduit le bruit d
 - Les clips enregistrent le micro traité, sans rien installer.
 - Pour que Discord ou un jeu l'entende, il faut un câble audio virtuel comme [VB-CABLE](https://vb-audio.com/Cable/). Choisir ce câble dans « Envoyer aussi vers », puis la sortie du même câble comme micro dans Discord.
 - « S'écouter » fait entendre le résultat, et se coupe en quittant l'onglet. À utiliser au casque.
+
+### Mixage sous macOS
+
+macOS n'a pas de volume par application. Memento capte donc le son de l'application, coupe l'original et le rejoue avec les réglages de son canal, sur la sortie choisie. Une application dont le canal ne change rien (volume à 100 %, aucun effet, sortie habituelle) joue directement : Memento ne fait que mesurer son niveau.
+
+- **Autorisation** : à la première application qui joue, macOS demande d'autoriser l'enregistrement de l'audio système. Sans elle, rien n'est coupé et aucun réglage par application n'agit. Elle se change dans Réglages Système > Confidentialité et sécurité. Memento n'a pas de certificat Apple : macOS peut la redemander après une mise à jour.
+- macOS affiche son témoin d'enregistrement audio tant que Memento écoute une application. Memento ne garde aucun de ces sons.
+- Il faut lancer `Memento.app`. Démarré depuis un terminal, le programme dépend de l'autorisation du terminal.
+- Avant macOS 14.2, seuls le volume général, le micro et le choix de la sortie fonctionnent.
+- Le micro traité passe par un câble virtuel comme [BlackHole](https://existential.audio/blackhole/), ou s'entend avec « S'écouter ». Le niveau du micro ne s'affiche que dans ces deux cas : le lire demande de l'ouvrir.
+- Une sortie sans réglage de volume, comme beaucoup d'écrans, ne peut pas être réglée par Master.
+- Si Memento s'arrête, même brutalement, macOS rend leur son aux applications.
 
 ## Tampon et clips
 
@@ -163,11 +176,11 @@ Memento se rouvre là où il était : même écran, même taille, agrandi ou non
 
 ## Code
 
-Ce qui dépend du système est dans des fichiers `windows.rs` et `unix.rs` (macOS et Linux), choisis à la compilation.
+Ce qui dépend du système est dans des fichiers `windows.rs` et `unix.rs` (macOS et Linux), choisis à la compilation. Le mixage de macOS est dans `src/audio/macos`.
 
 | Module | Rôle |
 | --- | --- |
-| `audio` | Sessions WASAPI, volumes, routage par application, traitement du son |
+| `audio` | Sessions WASAPI ou prises Core Audio, volumes, routage par application, traitement du son |
 | `effects` | Réglages des effets et préréglages |
 | `capture` | Windows Graphics Capture, encodage H.264 matériel, tampon sur disque, export MP4 |
 | `media` | Lecture et écriture MP4, AAC, lecteur, coupe |
