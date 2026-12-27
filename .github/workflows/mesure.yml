@@ -1,0 +1,25 @@
+# Provisoire : pourquoi un fil se réveille en retard sur le Mac de GitHub.
+name: Mesure
+on:
+  push:
+    paths: [installeurs/mesure.c]
+permissions:
+  contents: read
+jobs:
+  mesure:
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: |
+          cc -O1 -o mesure installeurs/mesure.c
+          sysctl kern.timer hw.ncpu machdep.cpu.brand_string kern.osproductversion || true
+          ps -o pid,pri,nice,command -p $$ $PPID || true
+          echo "Lancé par le service :"; ./mesure
+          echo "Avec taskpolicy :"; taskpolicy -l 0 -t 0 ./mesure || true
+          mkdir -p M.app/Contents/MacOS; cp mesure M.app/Contents/MacOS/mesure
+          plutil -create xml1 M.app/Contents/Info.plist
+          plutil -insert CFBundleExecutable -string mesure M.app/Contents/Info.plist
+          plutil -insert CFBundleIdentifier -string fr.essai.mesure M.app/Contents/Info.plist
+          echo "Ouvert comme une application :"; open -W -n M.app --args "$PWD/app.txt" || true; cat app.txt || true
+          echo "Sans regroupement des réveils :"; sudo sysctl kern.timer.coalescing_enabled=0 || true; ./mesure
