@@ -35,9 +35,9 @@ impl App {
                 muted(),
             ),
             State::Waiting => (
-                "Tampon en attente".to_owned(),
-                "Démarre dès qu'un jeu passe au premier plan".to_owned(),
-                TEXT,
+                "En attente d'un jeu".to_owned(),
+                "Rien n'est enregistré · le tampon démarre avec le jeu".to_owned(),
+                muted(),
             ),
             State::Starting => ("Tampon".to_owned(), "Démarrage…".to_owned(), muted()),
             State::Running(live) => (
@@ -78,7 +78,8 @@ impl App {
         let switch =
             Rect::from_center_size(pos2(rect.left() + 22.0, rect.center().y), vec2(44.0, 24.0));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(switch));
-        if widgets::toggle(&mut child, &mut on, "Tampon").changed() {
+        let at_work = status.state != State::Waiting;
+        if widgets::toggle_at_work(&mut child, &mut on, at_work, "Tampon").changed() {
             self.set_replay(on);
         }
 

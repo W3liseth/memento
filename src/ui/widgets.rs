@@ -35,6 +35,11 @@ pub fn focus_ring(ui: &Ui, response: &Response, rect: Rect, radius: impl Into<Co
 
 /// Interrupteur animé.
 pub fn toggle(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
+    toggle_at_work(ui, on, true, label)
+}
+
+/// Interrupteur qui reste éteint, cerclé, tant que ce qu'il permet attend encore.
+pub fn toggle_at_work(ui: &mut Ui, on: &mut bool, at_work: bool, label: &str) -> Response {
     let (rect, mut response) = ui.allocate_exact_size(vec2(44.0, 24.0), Sense::click());
     if response.clicked() {
         *on = !*on;
@@ -42,18 +47,23 @@ pub fn toggle(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
     }
     response.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, *on, label));
     let t = ui.ctx().animate_bool_responsive(response.id, *on);
+    let lit = ui
+        .ctx()
+        .animate_bool_responsive(response.id.with("allumé"), *on && at_work);
     let painter = ui.painter();
     let track = theme::mix(
         if response.hovered() { faint() } else { line() },
         accent(),
-        t,
+        lit,
     );
     painter.rect_filled(rect, 12.0, track);
+    let ring = Stroke::new(1.5, accent().gamma_multiply(t));
+    painter.rect_stroke(rect, 12.0, ring, StrokeKind::Inside);
     let x = egui::lerp(rect.left() + 12.0..=rect.right() - 12.0, t);
     painter.circle_filled(
         pos2(x, rect.center().y),
         8.0,
-        theme::mix(muted(), ON_ACCENT, t),
+        theme::mix(theme::mix(muted(), accent(), t), ON_ACCENT, lit),
     );
     focus_ring(ui, &response, rect, 12.0);
     response

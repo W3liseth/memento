@@ -430,7 +430,8 @@ impl Supervisor {
     fn configure(&mut self, config: CaptureConfig) {
         let old = std::mem::replace(&mut self.config, config);
         let new = &self.config;
-        let same_stream = old.source == new.source
+        let other_source = old.source != new.source;
+        let same_stream = !other_source
             && old.quality == new.quality
             && old.resolution == new.resolution
             && old.fps == new.fps
@@ -438,8 +439,10 @@ impl Supervisor {
             && old.record_mic == new.record_mic
             && old.show_cursor == new.show_cursor;
         let Some(running) = &self.running else {
+            if other_source {
+                self.game = None;
+            }
             // La nouvelle source est peut-être la bonne : inutile d'attendre.
-            let other_source = old.source != new.source;
             if self.retry_at.is_some() || (self.watch.is_some() && other_source) {
                 self.start();
             }
@@ -453,6 +456,10 @@ impl Supervisor {
                 .set_retention(Duration::from_secs(u64::from(new.duration_secs)));
         } else {
             self.stop();
+            if other_source {
+                // Sa fenêtre existe encore : elle passerait pour celle que l'utilisateur choisit.
+                self.game = None;
+            }
             self.start();
         }
     }
@@ -908,6 +915,25 @@ pub(crate) mod tests {
                 .is_some_and(|dir| dir.ends_with(file_name(TITLE)))
         );
         assert!(duration > Duration::from_secs(1));
+
+        let auto = config.clone();
+        config.source = Source::Window {
+            exe: "absent.exe".into(),
+            title: "Absente".into(),
+        };
+        replay.configure(config.clone());
+        wait_for("le jeu ne remplace pas la fenêtre choisie", 10, || {
+            matches!(replay.status().state, State::Failed { .. })
+        });
+        config = auto;
+        replay.configure(config.clone());
+        wait_for("de nouveau en attente", 3, waiting);
+        std::thread::sleep(Duration::from_millis(2500));
+        assert!(waiting(), "choisir cette source ne démarre rien sans jeu");
+        front(game.window);
+        wait_for("reprise avec le jeu", 10, || live().is_some());
+        front(0);
+        std::thread::sleep(Duration::from_secs(2));
 
         game.close();
         std::thread::sleep(Duration::from_secs(4));
