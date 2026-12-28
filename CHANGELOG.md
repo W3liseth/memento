@@ -6,7 +6,7 @@ Une section par version, la plus récente en premier. La CI publie la section qu
 
 **Vos canaux apparaissent dans les réglages de son de l'ordinateur.** Sous Windows, un pilote audio est nécessaire : Windows demande l'accord d'un administrateur, une seule fois. Refuser n'enlève rien à ce qui marchait déjà.
 
-- **Une sortie par canal** : « Memento Game », « Memento Chat », « Memento Media », « Memento Aux » et vos canaux se choisissent dans les réglages de son ou dans une application, qui est alors rangée dans ce canal. Sous Windows et Linux, le son y prend un léger retard ; la sortie habituelle reste directe.
+- **Une sortie par canal** : « Memento Game », « Memento Chat », « Memento Media », « Memento Aux » et vos canaux se choisissent dans les réglages de son ou dans une application, qui est alors rangée dans ce canal. Sous Windows et Linux, le son y prend un léger retard ; la sortie habituelle reste directe. Sous macOS, si une autre application joue déjà dans ce canal, la nouvelle reste à ranger dans Mixage.
 - **Memento Micro** : votre micro, avec ses effets, à choisir dans Discord ou dans un jeu. Plus besoin de câble virtuel sous Windows. Il n'existe pas sur macOS.
 - **À la fermeture de Memento**, ces périphériques disparaissent et le son revient sur la sortie habituelle.
 - **Réglages > Canaux** permet de les retirer ou de les remettre.
