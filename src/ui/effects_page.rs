@@ -79,7 +79,18 @@ impl App {
             }
             widgets::switch(ui, &mut self.mixer_ui.monitor, "S'écouter, au casque");
             ui.separator();
-            let own = own_microphone();
+            // Le micro de Memento reçoit la voix sans rien choisir ici.
+            let is_shown = self.has_system_channels() && !cfg!(target_os = "macos");
+            if is_shown {
+                hint(
+                    ui,
+                    &format!(
+                        "« Memento Micro » apparaît parmi les micros de {} : le choisir dans Discord ou le jeu.",
+                        system::NAME
+                    ),
+                );
+            }
+            let own = own_microphone().filter(|_| !is_shown);
             let cables: Vec<_> = own
                 .iter()
                 .chain(self.audio.outputs.iter().filter(|d| is_virtual(d)))
@@ -90,12 +101,17 @@ impl App {
             } else {
                 ("VB-CABLE", "https://vb-audio.com/Cable/")
             };
-            if cables.is_empty() && self.config.microphone.cable.is_none() {
+            if !is_shown && cables.is_empty() && self.config.microphone.cable.is_none() {
                 hint(
                     ui,
                     &format!(
-                        "Pour Discord ou un jeu, {} demande un micro virtuel, que Memento ne peut pas créer. Installer {cable} (gratuit) fera apparaître ici le choix du câble.",
-                        system::NAME
+                        "Pour Discord ou un jeu, {} demande un micro virtuel{}. Installer {cable} (gratuit) fera apparaître ici le choix du câble.",
+                        system::NAME,
+                        if cfg!(windows) {
+                            " : celui de Memento s'ajoute dans Réglages"
+                        } else {
+                            ", que Memento ne peut pas créer"
+                        }
                     ),
                 );
                 let label = format!("Site de {cable}");
@@ -119,22 +135,25 @@ impl App {
                 Some(own) if is_own => own.name.clone(),
                 _ => name(&self.audio.outputs, &route.cable, "Aucun"),
             };
-            let button = widgets::dropdown_on(ui, "Envoyer aussi vers", &shown, TEXT, raised());
-            Popup::menu(&button).show(|ui| {
-                theme::menu(ui);
-                if ui
-                    .selectable_label(route.cable.is_none(), "Aucun")
-                    .clicked()
-                {
-                    route.cable = None;
-                }
-                for device in &cables {
-                    let chosen = route.cable.as_ref() == Some(&device.id);
-                    if ui.selectable_label(chosen, &device.name).clicked() {
-                        route.cable = Some(device.id.clone());
+            let has_cables = !cables.is_empty();
+            if has_cables {
+                let button = widgets::dropdown_on(ui, "Envoyer aussi vers", &shown, TEXT, raised());
+                Popup::menu(&button).show(|ui| {
+                    theme::menu(ui);
+                    if ui
+                        .selectable_label(route.cable.is_none(), "Aucun")
+                        .clicked()
+                    {
+                        route.cable = None;
                     }
-                }
-            });
+                    for device in &cables {
+                        let chosen = route.cable.as_ref() == Some(&device.id);
+                        if ui.selectable_label(chosen, &device.name).clicked() {
+                            route.cable = Some(device.id.clone());
+                        }
+                    }
+                });
+            }
             let default = format!("Celui de {}", system::NAME);
             let shown = name(&self.audio.inputs, &route.source, &default);
             let button = widgets::dropdown_on(ui, "Micro à traiter", &shown, TEXT, raised());
@@ -151,8 +170,11 @@ impl App {
                     }
                 }
             });
+            if !has_cables {
+                return;
+            }
             let next = if own.is_some() {
-                "« Micro Memento » apparaît parmi les micros du système : le choisir ensuite dans Discord ou le jeu."
+                "« Memento Micro » apparaît parmi les micros du système : le choisir ensuite dans Discord ou le jeu."
             } else {
                 "Dans Discord ou le jeu, choisir ensuite la sortie du même câble comme micro."
             };

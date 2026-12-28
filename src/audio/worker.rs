@@ -1,7 +1,8 @@
 //! Thread du mixeur : relève les sessions, applique le plan et mesure les niveaux.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
@@ -17,14 +18,16 @@ use windows::Win32::Media::Audio::{
 use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, STGM_READ};
 use windows::core::{HSTRING, Interface};
 
+use super::cable::{channel_of, identifier};
 use super::guard::{self, Guard};
-use super::lane::{Lane, Route, Settings, Source};
+use super::lane::{Lane, Route, Settings, Source, Target};
 use super::outputs::{followers, next_output};
+use super::own::OwnDevices;
 use super::policy::{AppRouter, set_default_endpoint};
 use super::processes::Family;
 use super::{
-    AudioApp, Command, Device, Endpoint, MixPlan, Roster, RosterState, Shared, Snapshot, Voice,
-    classify, is_virtual,
+    AudioApp, Command, Device, Endpoint, MixPlan, Moves, Roster, RosterState, Shared, Snapshot,
+    Voice, classify, is_virtual,
 };
 use crate::config::{AppRule, ChannelId};
 use crate::overlay::{self, Kind, Notice};
@@ -43,7 +46,7 @@ pub(super) fn run(plan: MixPlan, commands: &Receiver<Command>, shared: &Shared) 
             return;
         }
     };
-    let mut worker = match Worker::new(plan, shared.roster.clone()) {
+    let mut worker = match Worker::new(plan, shared) {
         Ok(worker) => worker,
         Err(e) => {
             shared.snapshot.lock().error = Some(format!("{e:#}"));
@@ -83,6 +86,11 @@ pub(super) fn run(plan: MixPlan, commands: &Receiver<Command>, shared: &Shared) 
 struct Session {
     pid: u32,
     exe: String,
+    /// Canal dans le périphérique duquel elle joue. Son son passe alors par un flux, et reste
+    /// atténué dans ce périphérique : voir `own`.
+    home: Option<ChannelId>,
+    /// Elle jouait au dernier relevé.
+    was_active: bool,
     control: IAudioSessionControl2,
     volume: ISimpleAudioVolume,
     channels: IChannelAudioVolume,
@@ -107,10 +115,14 @@ struct DefaultDevice {
     meter: IAudioMeterInformation,
 }
 
-/// Flux ouverts par les effets : un par application traitée, et deux possibles pour le micro.
+/// Flux ouverts : un par application traitée, un par périphérique de canal dont on se sert, et
+/// trois possibles pour le micro.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 enum LaneKey {
     App(u32),
+    Line(ChannelId),
+    /// Vers le micro de Memento.
+    Own,
     Cable,
     Monitor,
 }
@@ -142,6 +154,12 @@ impl Lanes {
 
 struct Worker {
     roster: Roster,
+    moves: Moves,
+    own: OwnDevices,
+    /// Canal dont le périphérique est la sortie par défaut de Windows.
+    usual: Option<ChannelId>,
+    /// Le micro par défaut de Windows est celui de Memento.
+    speaks_through_memento: bool,
     lanes: Lanes,
     enumerator: IMMDeviceEnumerator,
     router: Option<AppRouter>,
@@ -165,12 +183,16 @@ struct Worker {
 }
 
 impl Worker {
-    fn new(plan: MixPlan, roster: Roster) -> Result<Self> {
+    fn new(plan: MixPlan, shared: &Shared) -> Result<Self> {
         // SAFETY: création standard d'un objet COM sur un thread initialisé.
         let enumerator = unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }
             .context("service audio de Windows indisponible")?;
         Ok(Self {
-            roster,
+            roster: shared.roster.clone(),
+            moves: shared.moves.clone(),
+            own: OwnDevices::default(),
+            usual: None,
+            speaks_through_memento: false,
             lanes: Lanes::default(),
             enumerator,
             router: AppRouter::new().ok(),
@@ -194,6 +216,7 @@ impl Worker {
         let result = match command {
             Command::Plan(plan) => {
                 self.plan = plan;
+                self.moves.replay(&mut self.plan);
                 Ok(())
             }
             Command::MasterVolume(volume) => self.for_used_outputs(|endpoint| {
@@ -298,31 +321,40 @@ impl Worker {
 
     fn rescan(&mut self) -> Result<()> {
         self.error = None;
+        if let Err(e) = self.own.tend(&self.plan) {
+            self.action_error = Some((Instant::now(), format!("{e:#}")));
+        }
         let outputs = self.devices(eRender)?;
+        let (outputs, own) = self.own.sort(eRender, outputs);
         let inputs = self.devices(eCapture)?;
+        let (inputs, _) = self.own.sort(eCapture, inputs);
 
         let mut alive = HashMap::with_capacity(self.sessions.len());
-        for (_, device) in &outputs {
+        let real = outputs.iter().map(|(_, device)| (None, device));
+        let own = own.iter().map(|(channel, device)| (Some(*channel), device));
+        for (home, device) in real.chain(own) {
             // Un périphérique débranché entre-temps ne doit pas masquer les autres.
-            if let Err(e) = self.collect_sessions(device, &mut alive) {
+            if let Err(e) = self.collect_sessions(home, device, &mut alive) {
                 self.error = Some(format!("{e:#}"));
             }
         }
         // Windows retiendrait l'atténuation d'une application fermée pour son prochain lancement.
         for gone in std::mem::replace(&mut self.sessions, alive).into_values() {
-            if gone.attenuated {
+            if gone.attenuated && gone.home.is_none() {
                 self.hand_back(&gone);
             }
         }
-        let live: std::collections::HashSet<u32> = self.sessions.values().map(|s| s.pid).collect();
+        let live: HashSet<u32> = self.sessions.values().map(|s| s.pid).collect();
         self.exe_by_pid.retain(|pid, _| live.contains(pid));
         self.routed.retain(|pid, _| live.contains(pid));
 
-        self.outputs = outputs.into_iter().map(|(d, _)| d).collect();
         let previous = self.output.take();
-        self.output = self.default_device(eRender, previous);
+        (self.output, self.usual) = self.default_device(eRender, previous, &outputs);
+        self.outputs = outputs.into_iter().map(|(d, _)| d).collect();
         let previous = self.input.take();
-        self.input = self.default_device(eCapture, previous);
+        let (input, own) = self.default_device(eCapture, previous, &inputs);
+        (self.input, self.speaks_through_memento) = (input, own.is_some());
+        self.find_placed();
         let default_input = self.input.as_ref().map(|i| i.device.id.clone());
         self.mic_in_use = inputs
             .iter()
@@ -330,6 +362,61 @@ impl Worker {
             .any(|(_, device)| has_active_session(device).unwrap_or(false));
         self.inputs = inputs.into_iter().map(|(d, _)| d).collect();
         Ok(())
+    }
+
+    /// Une application qui se met à jouer dans le périphérique d'un canal, par ses réglages ou
+    /// par ceux de Windows, est rangée dans ce canal.
+    fn find_placed(&mut self) {
+        // Windows peut avoir pris un périphérique tout neuf comme sortie : `own` y remédie.
+        if self.own.is_arranging() {
+            return;
+        }
+        for session in self.sessions.values_mut() {
+            // SAFETY: interface COM vivante.
+            let active = unsafe { session.control.GetState() } == Ok(AudioSessionStateActive);
+            let starts = !std::mem::replace(&mut session.was_active, active) && active;
+            let known = self.plan.apps.get_mut(&session.exe);
+            let Some(rule) = known.or(self.discovered.get_mut(&session.exe)) else {
+                continue;
+            };
+            if !starts || session.pid == 0 {
+                continue;
+            }
+            let Some(home) = session.home else {
+                // Elle a quitté d'elle-même le périphérique où on la croyait. Windows, lui, l'y
+                // ramènera s'il en a gardé la consigne.
+                let left = rule.channel.map(identifier);
+                if left.is_some()
+                    && rule.routed == left
+                    && let Some(endpoint) = left.and_then(|name| self.own.endpoint(&name))
+                    && let Some(router) = &self.router
+                    && router
+                        .current(session.pid)
+                        .is_ok_and(|now| !now.contains(endpoint))
+                {
+                    rule.routed = None;
+                    self.routed.remove(&session.pid);
+                }
+                continue;
+            };
+            let name = Some(identifier(home));
+            let is_elsewhere = rule.channel.is_some_and(|channel| channel != home);
+            // Windows l'y remet de lui-même, en souvenir de la dernière fois.
+            let is_memory = is_elsewhere && rule.routed == name;
+            // Elle ne fait que suivre la sortie par défaut, et son canal est déjà choisi.
+            let follows = is_elsewhere && self.usual == Some(home);
+            if is_memory || follows {
+                continue;
+            }
+            if rule.channel != Some(home) {
+                rule.channel = Some(home);
+                self.moves.add(&session.exe, home);
+            }
+            if self.usual != Some(home) {
+                rule.routed.clone_from(&name);
+                self.routed.insert(session.pid, name);
+            }
+        }
     }
 
     fn devices(&self, flow: EDataFlow) -> Result<Vec<(Device, IMMDevice)>> {
@@ -351,18 +438,34 @@ impl Worker {
     }
 
     /// Réutilise les interfaces ouvertes tant que le périphérique par défaut ne change pas.
+    /// Quand c'est un de ceux de Memento, rend aussi son canal : le vrai reste celui d'avant.
     fn default_device(
         &self,
         flow: EDataFlow,
         previous: Option<DefaultDevice>,
-    ) -> Option<DefaultDevice> {
-        // SAFETY: appels COM standard ; l'absence de périphérique est une erreur ordinaire.
+        real: &[(Device, IMMDevice)],
+    ) -> (Option<DefaultDevice>, Option<ChannelId>) {
+        // SAFETY: appel COM standard ; l'absence de périphérique est une erreur ordinaire.
+        let item = unsafe { self.enumerator.GetDefaultAudioEndpoint(flow, eConsole) };
+        let Ok(item) = item else {
+            return (None, None);
+        };
+        let Some(channel) = channel_of(&item) else {
+            return (Self::open_default(&item, previous), None);
+        };
+        let last = previous
+            .as_ref()
+            .and_then(|p| real.iter().find(|(device, _)| *device == p.device));
+        let output = last
+            .or_else(|| real.first())
+            .and_then(|(_, item)| Self::open_default(item, previous));
+        (output, Some(channel))
+    }
+
+    fn open_default(item: &IMMDevice, previous: Option<DefaultDevice>) -> Option<DefaultDevice> {
+        // SAFETY: appels COM standard sur un périphérique vivant.
         unsafe {
-            let item = self
-                .enumerator
-                .GetDefaultAudioEndpoint(flow, eConsole)
-                .ok()?;
-            let device = describe(&item).ok()?;
+            let device = describe(item).ok()?;
             if let Some(previous) = previous
                 && previous.device == device
             {
@@ -378,6 +481,7 @@ impl Worker {
 
     fn collect_sessions(
         &mut self,
+        home: Option<ChannelId>,
         device: &IMMDevice,
         alive: &mut HashMap<String, Session>,
     ) -> Result<()> {
@@ -414,11 +518,14 @@ impl Worker {
                 let session = Session {
                     pid,
                     exe,
+                    home,
+                    was_active: false,
                     volume: control.cast()?,
                     channels: control.cast()?,
                     meter: control.cast()?,
                     control,
-                    attenuated: true,
+                    // `own` l'a déjà fait, sauf si l'application est arrivée avant.
+                    attenuated: home.is_none(),
                     applied_gain: None,
                     applied_mute: None,
                 };
@@ -536,6 +643,7 @@ impl Worker {
         self.inform_guard();
         // Processus, application, sortie posée par Memento, sortie voulue.
         let mut routes = Vec::new();
+        let real = self.output.as_ref().map(|o| o.device.id.as_str());
         for session in self.sessions.values_mut() {
             let Some(rule) = self
                 .plan
@@ -546,17 +654,17 @@ impl Worker {
                 continue;
             };
             let lane = self.lanes.of(session.pid);
-            if lane.is_some() && !session.attenuated {
+            if (lane.is_some() || session.home.is_some()) && !session.attenuated {
                 session.attenuated = guard::attenuate(&session.channels).is_ok();
             }
             // Le volume d'un canal traité s'applique après ses effets.
-            let level = if lane.is_some() {
+            let level = if lane.is_some() || session.home.is_some() {
                 1.0
             } else {
                 self.plan.gain(rule.channel)
             };
             let gain = (level * rule.trim).clamp(0.0, 1.0);
-            let muted = self.plan.is_muted(rule.channel);
+            let muted = self.plan.is_muted(session.home.or(rule.channel));
             if rule.channel.is_none() && session.applied_gain.is_none() {
                 // Sans canal, l'application reste telle que Windows l'a réglée tant que
                 // l'utilisateur n'y touche pas depuis Memento.
@@ -581,14 +689,23 @@ impl Worker {
                     session.applied_mute = Some(muted);
                 }
             }
-            if lane.is_none() && session.attenuated {
+            if lane.is_none() && session.attenuated && session.home.is_none() {
                 session.attenuated = guard::restore(&session.channels).is_err();
             }
-            if session.pid != 0 {
-                let wanted = self
-                    .plan
-                    .output(rule.channel)
-                    .filter(|id| self.outputs.iter().any(|o| o.id == *id));
+            // Elle joue où l'utilisateur l'a mise.
+            let is_placed = self.own.is_present()
+                && rule
+                    .channel
+                    .is_some_and(|c| rule.routed == Some(identifier(c)));
+            if session.pid != 0 && !is_placed {
+                let chosen = self.plan.output(rule.channel);
+                // La sortie par défaut est celle d'un autre canal : elle n'a pas à la suivre.
+                let astray = self
+                    .usual
+                    .is_some_and(|usual| rule.channel.is_some_and(|channel| channel != usual));
+                let wanted = chosen
+                    .filter(|id| self.outputs.iter().any(|o| o.id == *id))
+                    .or(real.filter(|_| astray));
                 let current = match self.routed.get(&session.pid) {
                     Some(done) => done.as_deref(),
                     None => rule.routed.as_deref().filter(|_| wanted.is_none()),
@@ -618,9 +735,11 @@ impl Worker {
             // Un autre logiciel a pu reprendre la main sur la sortie : on ne la lui efface pas.
             let taken_over = wanted.is_none()
                 && self.router.as_ref().is_some_and(|router| {
-                    router
-                        .current(pid)
-                        .is_ok_and(|now| !current.is_some_and(|ours| now.contains(&ours)))
+                    router.current(pid).is_ok_and(|now| {
+                        !current.is_some_and(|ours| {
+                            now.contains(self.own.endpoint(&ours).unwrap_or(&ours))
+                        })
+                    })
                 });
             if let Some(router) = &self.router
                 && !taken_over
@@ -658,10 +777,10 @@ impl Worker {
                     session.control.GetState() == Ok(AudioSessionStateActive),
                 )
             };
-            let treated = self.lanes.of(session.pid).is_some();
+            let treated = session.home.is_some() || self.lanes.of(session.pid).is_some();
             // Le niveau d'un canal traité se lit à la sortie de ses effets.
             let peak = if treated {
-                peak * self.plan.gain(rule.channel)
+                peak * self.plan.gain(session.home.or(rule.channel))
             } else {
                 peak
             };
@@ -690,7 +809,7 @@ impl Worker {
             app.active |= active;
         }
         for lane in self.lanes.running.values() {
-            if let Source::App { channel, .. } = lane.route.source {
+            if let Source::App { channel, .. } | Source::Line { channel, .. } = lane.route.source {
                 let level = levels.entry(channel).or_default();
                 *level = level.max(lane.peak());
             }
@@ -724,11 +843,17 @@ impl Worker {
         };
     }
 
+    /// Applications qui jouent dans un vrai périphérique, avec leur canal.
     fn voices(&self) -> Vec<Voice> {
+        let sessions = self.sessions.values();
+        let at_home: HashSet<u32> = sessions
+            .filter(|s| s.home.is_some() && s.was_active)
+            .map(|s| s.pid)
+            .collect();
         let mut voices: Vec<Voice> = self
             .sessions
             .values()
-            .filter(|s| s.pid != 0)
+            .filter(|s| s.pid != 0 && s.home.is_none() && !at_home.contains(&s.pid))
             .map(|s| Voice {
                 pid: s.pid,
                 channel: self
@@ -747,9 +872,11 @@ impl Worker {
             LaneKey::App(pid) if lane.is_ready() => Some(*pid),
             _ => None,
         };
-        // Si Windows utilise déjà la sortie du câble comme micro, le son enregistré est traité.
-        let done = self.plan.microphone.cable.is_some()
-            && self.input.as_ref().is_some_and(|i| is_virtual(&i.device));
+        // Si Windows utilise déjà le micro de Memento, ou la sortie du câble, comme micro, le son
+        // enregistré est traité.
+        let done = self.speaks_through_memento
+            || self.plan.microphone.cable.is_some()
+                && self.input.as_ref().is_some_and(|i| is_virtual(&i.device));
         RosterState {
             names: self
                 .plan
@@ -793,15 +920,14 @@ impl Worker {
                 .collect();
             self.lanes.voices = voices;
         }
+        let output_of = |channel| {
+            let chosen = self.plan.output(Some(channel)).filter(|id| known(id));
+            let output = chosen.map(str::to_owned).or_else(|| default.clone());
+            output.map(Target::Device)
+        };
         for (&pid, &channel) in &self.lanes.chosen {
             let effects = self.plan.effects(channel);
-            let output = self
-                .plan
-                .output(Some(channel))
-                .filter(|id| known(id))
-                .map(str::to_owned)
-                .or_else(|| default.clone());
-            if let Some(output) = output
+            if let Some(output) = output_of(channel)
                 && !effects.is_empty()
             {
                 let route = Route {
@@ -813,9 +939,28 @@ impl Worker {
             }
         }
 
+        let mut speech = None;
+        for (channel, pipe) in self.own.used() {
+            let pipe = Arc::clone(pipe);
+            if channel == ChannelId::MIC {
+                speech = Some(Target::Pipe(pipe));
+            } else if let Some(output) = output_of(channel) {
+                let source = Source::Line { channel, pipe };
+                let settings = Settings {
+                    effects: self.plan.effects(channel),
+                    volume: self.plan.gain(Some(channel)),
+                };
+                wanted.insert(LaneKey::Line(channel), (Route { source, output }, settings));
+            }
+        }
+
         let cable = self.plan.microphone.cable.clone().filter(|id| known(id));
-        let monitor = default.filter(|_| self.plan.monitor);
-        let targets = [(LaneKey::Cable, cable), (LaneKey::Monitor, monitor)];
+        let monitor = default.clone().filter(|_| self.plan.monitor);
+        let targets = [
+            (LaneKey::Own, speech),
+            (LaneKey::Cable, cable.map(Target::Device)),
+            (LaneKey::Monitor, monitor.map(Target::Device)),
+        ];
         for (key, output) in targets {
             if let (Some(output), Some(device)) = (output, self.real_microphone()) {
                 let settings = Settings {
@@ -906,7 +1051,8 @@ impl Drop for Worker {
             lane.finish();
         }
         self.apply_plan();
-        for session in self.sessions.values().filter(|s| s.attenuated) {
+        let sessions = self.sessions.values();
+        for session in sessions.filter(|s| s.attenuated && s.home.is_none()) {
             let _ = guard::restore(&session.channels);
         }
         if let Some(guard) = self.lanes.guard.take() {

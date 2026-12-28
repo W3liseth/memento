@@ -11,6 +11,7 @@ pub mod audio;
 mod autostart;
 pub mod capture;
 pub mod config;
+mod driver;
 pub mod effects;
 #[cfg(all(test, target_os = "macos"))]
 mod first_thread;

@@ -299,6 +299,8 @@ pub struct Config {
     /// Passe à la sortie audio suivante.
     pub output_hotkey: Option<Hotkey>,
     pub microphone: MicrophoneRoute,
+    /// Ajoute les canaux aux périphériques de son du système.
+    pub system_channels: bool,
     pub capture: CaptureConfig,
     pub favorites: BTreeSet<String>,
     pub clips_view: ClipsView,
@@ -332,6 +334,7 @@ impl Default for Config {
             hidden_devices: BTreeMap::new(),
             output_hotkey: None,
             microphone: MicrophoneRoute::default(),
+            system_channels: true,
             capture: CaptureConfig::default(),
             favorites: BTreeSet::new(),
             clips_view: ClipsView::Grid,

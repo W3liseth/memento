@@ -82,6 +82,10 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+      - name: Essai des canaux dans Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: installeurs\essai-windows-son.ps1
       - name: Essai du mixage macOS
         if: runner.os == 'macOS'
         run: sh installeurs/essai-macos-son.sh

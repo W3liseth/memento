@@ -1,10 +1,15 @@
 //! Mixeur : regroupe les applications qui jouent du son en canaux et pilote leur volume.
 //!
-//! Memento n'installe aucun pilote. Sous Windows, le volume, le mode muet et la sortie d'une
+//! Sous Windows, le volume, le mode muet et la sortie d'une
 //! application sont réglés par les API de session ; un canal à effets passe en plus par Memento,
 //! qui rejoue son son traité : voir `lane`. Linux fonctionne de même, voir `linux`. macOS n'a pas
 //! de tels réglages : tout y passe par Memento, voir `macos`.
+//!
+//! Les canaux sont aussi des périphériques du système : une application qui en choisit un est
+//! rangée dans ce canal. Linux et macOS savent les créer ; Windows demande un pilote, voir `cable`.
 
+#[cfg(windows)]
+mod cable;
 mod classify;
 #[cfg(unix)]
 mod clock;
@@ -18,6 +23,8 @@ mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 mod outputs;
+#[cfg(windows)]
+mod own;
 #[cfg(any(target_os = "macos", test))]
 mod planes;
 #[cfg(windows)]
@@ -182,6 +189,8 @@ pub struct MixPlan {
     pub microphone: MicrophoneRoute,
     /// Fait entendre le micro traité dans la sortie de Windows.
     pub monitor: bool,
+    /// Ajoute les canaux aux périphériques de son du système.
+    pub system_channels: bool,
 }
 
 impl MixPlan {
@@ -194,7 +203,17 @@ impl MixPlan {
             overlay: config.capture.overlay,
             microphone: config.microphone.clone(),
             monitor: false,
+            system_channels: config.system_channels,
         }
+    }
+
+    /// Canaux à montrer dans le système, avec le nom de leur périphérique. Master n'en est pas :
+    /// c'est la vraie sortie.
+    fn devices(&self) -> impl Iterator<Item = (ChannelId, String)> {
+        let shown = self.channels.iter().filter(|c| c.id != ChannelId::MASTER);
+        shown
+            .filter(|_| self.system_channels)
+            .map(|c| (c.id, format!("Memento {}", c.name)))
     }
 
     fn channel(&self, id: ChannelId) -> Option<&Channel> {
@@ -249,10 +268,31 @@ pub(crate) enum Command {
     Quit,
 }
 
+/// Applications que l'utilisateur a rangées depuis le système, en leur donnant le périphérique
+/// d'un canal. L'interface les inscrit dans les réglages.
+#[derive(Clone, Default)]
+struct Moves(Arc<Mutex<BTreeMap<String, ChannelId>>>);
+
+impl Moves {
+    fn add(&self, app: &str, channel: ChannelId) {
+        self.0.lock().insert(app.to_owned(), channel);
+    }
+
+    /// Un plan envoyé avant que l'interface ne l'apprenne ne doit pas défaire le rangement.
+    fn replay(&self, plan: &mut MixPlan) {
+        for (app, channel) in &*self.0.lock() {
+            if let Some(rule) = plan.apps.get_mut(app) {
+                rule.channel = Some(*channel);
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Shared {
     snapshot: Mutex<Snapshot>,
     roster: Roster,
+    moves: Moves,
 }
 
 /// Poignée qui ne sait que passer à la sortie suivante : donnée au thread des raccourcis.
@@ -288,6 +328,11 @@ impl Mixer {
 
     pub fn snapshot(&self) -> Snapshot {
         self.shared.snapshot.lock().clone()
+    }
+
+    /// Applications rangées depuis le système depuis le dernier appel, avec leur canal.
+    pub fn take_moves(&self) -> BTreeMap<String, ChannelId> {
+        std::mem::take(&mut *self.shared.moves.0.lock())
     }
 
     pub fn roster(&self) -> Roster {
@@ -347,7 +392,7 @@ pub fn own_microphone() -> Option<Device> {
     #[cfg(target_os = "linux")]
     return Some(Device {
         id: OWN_MICROPHONE.to_owned(),
-        name: "Micro Memento".to_owned(),
+        name: "Memento Micro".to_owned(),
     });
     #[cfg(not(target_os = "linux"))]
     None

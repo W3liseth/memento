@@ -307,7 +307,7 @@ impl Aggregate {
     fn new(output: &str, tap: Option<&str>, microphone: Option<&str>) -> Result<Self> {
         static COUNT: AtomicU32 = AtomicU32::new(0);
         let count = COUNT.fetch_add(1, Ordering::Relaxed);
-        let uid = format!("{OWN}{}-{count}", std::process::id());
+        let uid = format!("{OWN}-{}-{count}", std::process::id());
 
         // La sortie donne l'horloge ; macOS y ajuste la source.
         let mut devices = vec![dictionary(&[(kAudioSubDeviceUIDKey, text(output))])];
@@ -360,21 +360,21 @@ impl Drop for Aggregate {
     }
 }
 
-fn text(value: &str) -> Retained<AnyObject> {
+pub(super) fn text(value: &str) -> Retained<AnyObject> {
     Retained::into_super(Retained::into_super(NSString::from_str(value)))
 }
 
-fn number(value: u32) -> Retained<AnyObject> {
+pub(super) fn number(value: u32) -> Retained<AnyObject> {
     // SAFETY: tout NSNumber est un objet ordinaire.
     unsafe { Retained::cast_unchecked(NSNumber::new_u32(value)) }
 }
 
-fn list(items: &[Retained<AnyObject>]) -> Retained<AnyObject> {
+pub(super) fn list(items: &[Retained<AnyObject>]) -> Retained<AnyObject> {
     // SAFETY: tout NSArray est un objet ordinaire.
     unsafe { Retained::cast_unchecked(NSArray::from_retained_slice(items)) }
 }
 
-fn dictionary(entries: &[(&CStr, Retained<AnyObject>)]) -> Retained<AnyObject> {
+pub(super) fn dictionary(entries: &[(&CStr, Retained<AnyObject>)]) -> Retained<AnyObject> {
     let keys: Vec<_> = entries
         .iter()
         .map(|(key, _)| NSString::from_str(&key.to_string_lossy()))

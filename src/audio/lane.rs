@@ -1,5 +1,6 @@
 //! Un canal à effets : capte une application, traite son son et le rejoue sur la bonne sortie.
-//! Le micro suit le même chemin, vers un câble virtuel ou vers le casque.
+//! Le micro suit le même chemin, vers un câble virtuel ou vers le casque. Ce que les
+//! applications jouent dans un périphérique de Memento aussi : voir `cable`.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -12,6 +13,7 @@ use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance};
 use windows::core::HSTRING;
 
+use super::cable::{Pipe, Plug};
 use super::dsp::{self, Drift, Frame, Processor};
 use super::guard::MAKEUP;
 use super::tap::{Backlog, Priority, Ready, process_loopback};
@@ -31,13 +33,25 @@ pub(super) enum Source {
     Microphone {
         device: String,
     },
+    /// Tout ce qui est joué dans le périphérique d'un canal.
+    Line {
+        channel: ChannelId,
+        pipe: Arc<Pipe>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Target {
+    Device(String),
+    /// Micro de Memento.
+    Pipe(Arc<Pipe>),
 }
 
 /// Ce qui oblige à rouvrir les flux quand il change.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Route {
     pub source: Source,
-    pub output: String,
+    pub output: Target,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -136,7 +150,7 @@ impl Drop for Lane {
 }
 
 /// Stéréo 48 kHz en virgule flottante : le format dans lequel Windows mélange lui-même.
-fn format() -> WAVEFORMATEX {
+pub(super) fn format() -> WAVEFORMATEX {
     const IEEE_FLOAT: u16 = 3;
     let block = size_of::<Frame>() as u16;
     WAVEFORMATEX {
@@ -158,7 +172,22 @@ fn play(route: &Route, shared: &Shared, roster: &Roster) -> Result<()> {
     unsafe {
         let enumerator: IMMDeviceEnumerator =
             CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        let mut treatment = Treatment::new(&route.source, shared, roster);
         let (client, flags): (IAudioClient, u32) = match &route.source {
+            Source::Line { pipe, .. } => {
+                let mut speaker = Speaker::open(&enumerator, &route.output)?;
+                let plug = Plug::new(Arc::clone(pipe));
+                shared.ready.store(true, Ordering::Release);
+                let mut block: Vec<Frame> = Vec::with_capacity(Pipe::CAPACITY);
+                while !shared.stop.load(Ordering::Relaxed) {
+                    plug.take(&mut block, 100);
+                    if !block.is_empty() {
+                        treatment.run(&mut block, 0);
+                        speaker.play(&block)?;
+                    }
+                }
+                return Ok(());
+            }
             Source::App { pid, .. } => (
                 process_loopback(*pid, PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE)?,
                 AUDCLNT_STREAMFLAGS_LOOPBACK,
@@ -191,8 +220,6 @@ fn play(route: &Route, shared: &Shared, roster: &Roster) -> Result<()> {
         client.Start()?;
         shared.ready.store(true, Ordering::Release);
 
-        let mut processor = Processor::new();
-        let mut gate = Gate::default();
         let mut block: Vec<Frame> = Vec::with_capacity(960);
         let mut backlog = Backlog::default();
         let stopping = || shared.stop.load(Ordering::Relaxed);
@@ -216,35 +243,73 @@ fn play(route: &Route, shared: &Shared, roster: &Roster) -> Result<()> {
                 if block.is_empty() {
                     continue;
                 }
-                if matches!(route.source, Source::App { .. }) {
-                    gate.run(&mut block, shared.armed.load(Ordering::Acquire));
-                }
-
-                let settings = shared.settings.lock().clone();
-                processor.run(&mut block, settings.effects.iter(), settings.volume);
-                let peak = dsp::peak(&block);
-                // Les bits de deux f32 positifs se rangent dans le même ordre que leurs valeurs.
-                shared.peak.fetch_max(peak.to_bits(), Ordering::Relaxed);
-                if let Source::App { pid, channel } = route.source
-                    && peak > 0.0
-                {
-                    let ticks = |frames| frames as i64 * TICKS_PER_SECOND / i64::from(SAMPLE_RATE);
-                    let captured = match i64::try_from(at) {
-                        Ok(time) if time > 0 => time,
-                        _ => system::now_ticks() - ticks(block.len()),
-                    };
-                    roster.hand_over(|| Processed {
-                        channel,
-                        pid,
-                        time: captured - ticks(processor.latency()),
-                        frames: block.clone(),
-                    });
-                }
+                treatment.run(&mut block, at);
                 speaker.play(&block)?;
             }
         }
         let _ = client.Stop();
         Ok(())
+    }
+}
+
+/// Ce que subit un bloc entre sa source et sa sortie.
+struct Treatment<'a> {
+    source: &'a Source,
+    shared: &'a Shared,
+    roster: &'a Roster,
+    gate: Gate,
+    processor: Processor,
+}
+
+impl<'a> Treatment<'a> {
+    fn new(source: &'a Source, shared: &'a Shared, roster: &'a Roster) -> Self {
+        Self {
+            source,
+            shared,
+            roster,
+            gate: Gate::default(),
+            processor: Processor::new(),
+        }
+    }
+
+    /// `at` : instant de la prise en unités de 100 ns, ou zéro s'il n'est pas connu.
+    fn run(&mut self, block: &mut [Frame], at: u64) {
+        let owner = match *self.source {
+            Source::App { pid, channel } => {
+                let armed = self.shared.armed.load(Ordering::Acquire);
+                self.gate.run(block, armed, 0.0);
+                Some((channel, pid))
+            }
+            Source::Line { channel, .. } => {
+                // Ce son ne s'entend qu'ici : pas encore atténué, il se joue tel quel.
+                self.gate.run(block, true, 1.0);
+                Some((channel, 0))
+            }
+            Source::Microphone { .. } => None,
+        };
+        let settings = self.shared.settings.lock().clone();
+        self.processor
+            .run(block, settings.effects.iter(), settings.volume);
+        let peak = dsp::peak(block);
+        // Les bits de deux f32 positifs se rangent dans le même ordre que leurs valeurs.
+        self.shared
+            .peak
+            .fetch_max(peak.to_bits(), Ordering::Relaxed);
+        if let Some((channel, pid)) = owner
+            && peak > 0.0
+        {
+            let ticks = |frames| frames as i64 * TICKS_PER_SECOND / i64::from(SAMPLE_RATE);
+            let captured = match i64::try_from(at) {
+                Ok(time) if time > 0 => time,
+                _ => system::now_ticks() - ticks(block.len()),
+            };
+            self.roster.hand_over(|| Processed {
+                channel,
+                pid,
+                time: captured - ticks(self.processor.latency()),
+                frames: block.to_vec(),
+            });
+        }
     }
 }
 
@@ -260,13 +325,14 @@ impl Gate {
     /// Marge pour les applications qui dépassent un peu le maximum.
     const LOUDEST: f32 = 2.0;
 
-    fn run(&mut self, block: &mut [Frame], armed: bool) {
+    /// `otherwise` : gain d'un son qui n'est pas atténué.
+    fn run(&mut self, block: &mut [Frame], armed: bool, otherwise: f32) {
         if !armed || dsp::peak(block) * MAKEUP > Self::LOUDEST {
             self.closed = 3;
         }
         let gain = if self.closed > 0 {
             self.closed -= 1;
-            0.0
+            otherwise
         } else {
             MAKEUP
         };
@@ -278,8 +344,7 @@ impl Gate {
 
 /// Sortie où rejouer le son, avec juste assez d'avance pour ne jamais manquer.
 struct Speaker {
-    client: IAudioClient,
-    writer: IAudioRenderClient,
+    end: End,
     capacity: usize,
     /// Trames d'avance voulues juste après une écriture.
     target: usize,
@@ -291,13 +356,53 @@ struct Speaker {
     ready: Vec<Frame>,
 }
 
+enum End {
+    Device {
+        client: IAudioClient,
+        writer: IAudioRenderClient,
+    },
+    Pipe(Plug),
+}
+
+impl End {
+    /// Trames déposées que la sortie n'a pas encore prises.
+    fn waiting(&self) -> Result<usize> {
+        Ok(match self {
+            // SAFETY: client ouvert et démarré par `Speaker::open`.
+            Self::Device { client, .. } => unsafe { client.GetCurrentPadding()? as usize },
+            Self::Pipe(plug) => plug.len(),
+        })
+    }
+
+    /// `frames` tient dans la place libre.
+    fn write(&self, frames: &[Frame]) -> Result<()> {
+        match self {
+            // SAFETY: WASAPI rend un tampon de la taille demandée, ou une erreur.
+            Self::Device { writer, .. } => unsafe {
+                let data = writer.GetBuffer(frames.len() as u32)?;
+                std::ptr::copy_nonoverlapping(frames.as_ptr(), data.cast(), frames.len());
+                writer.ReleaseBuffer(frames.len() as u32, 0)?;
+            },
+            Self::Pipe(plug) => plug.push(frames),
+        }
+        Ok(())
+    }
+}
+
 impl Speaker {
     /// 20 ms au départ, 60 au plus si la sortie manque de son.
     const TARGET: usize = 960;
     const MOST: usize = 2880;
     const STEP: usize = 480;
 
-    unsafe fn open(enumerator: &IMMDeviceEnumerator, device: &str) -> Result<Self> {
+    fn open(enumerator: &IMMDeviceEnumerator, target: &Target) -> Result<Self> {
+        let device = match target {
+            Target::Device(device) => device,
+            Target::Pipe(pipe) => {
+                let end = End::Pipe(Plug::new(Arc::clone(pipe)));
+                return Ok(Self::new(end, Pipe::CAPACITY));
+            }
+        };
         let format = format();
         // SAFETY: séquence WASAPI documentée, format valide pendant l'appel.
         unsafe {
@@ -317,22 +422,24 @@ impl Speaker {
             let writer = client.GetService()?;
             let capacity = client.GetBufferSize()? as usize;
             client.Start()?;
-            Ok(Self {
-                client,
-                writer,
-                capacity,
-                target: Self::TARGET.min(capacity),
-                drift: Drift::new(),
-                average: Self::TARGET as f32 / 2.0,
-                last: None,
-                ready: Vec::with_capacity(960),
-            })
+            Ok(Self::new(End::Device { client, writer }, capacity))
+        }
+    }
+
+    fn new(end: End, capacity: usize) -> Self {
+        Self {
+            end,
+            capacity,
+            target: Self::TARGET.min(capacity),
+            drift: Drift::new(),
+            average: Self::TARGET as f32 / 2.0,
+            last: None,
+            ready: Vec::with_capacity(960),
         }
     }
 
     fn play(&mut self, block: &[Frame]) -> Result<()> {
-        // SAFETY: client ouvert et démarré par `open`.
-        let waiting = unsafe { self.client.GetCurrentPadding()? } as usize;
+        let waiting = self.end.waiting()?;
         if waiting == 0 {
             // Un vrai manque, pas une application qui reprend après un silence.
             let recent = |last: Instant| last.elapsed() < Duration::from_millis(60);
@@ -366,15 +473,10 @@ impl Speaker {
     }
 
     fn write(&mut self, frames: &[Frame]) -> Result<()> {
-        // SAFETY: on n'écrit que la place annoncée libre, dans le tampon rendu par WASAPI.
-        unsafe {
-            let room = self.capacity - self.client.GetCurrentPadding()? as usize;
-            let count = frames.len().min(room);
-            if count > 0 {
-                let data = self.writer.GetBuffer(count as u32)?;
-                std::ptr::copy_nonoverlapping(frames.as_ptr(), data.cast::<Frame>(), count);
-                self.writer.ReleaseBuffer(count as u32, 0)?;
-            }
+        let room = self.capacity.saturating_sub(self.end.waiting()?);
+        let count = frames.len().min(room);
+        if count > 0 {
+            self.end.write(&frames[..count])?;
         }
         Ok(())
     }
@@ -389,7 +491,7 @@ mod tests {
         let mut gate = Gate::default();
         let mut heard = |level: f32, armed| {
             let mut block = vec![[level; 2]; 480];
-            gate.run(&mut block, armed);
+            gate.run(&mut block, armed, 0.0);
             block[0][0]
         };
         assert_eq!(heard(0.3, false), 0.0);
@@ -399,6 +501,18 @@ mod tests {
         assert_eq!(heard(0.3e-4, true), 0.0);
         assert!((heard(0.3e-4, true) - 0.3).abs() < 1e-5);
         assert_eq!(heard(0.3, true), 0.0);
+    }
+
+    #[test]
+    fn a_line_plays_a_sound_that_is_not_yet_attenuated() {
+        let mut gate = Gate::default();
+        let mut heard = |level: f32| {
+            let mut block = vec![[level; 2]; 480];
+            gate.run(&mut block, true, 1.0);
+            block[0][0]
+        };
+        assert!((heard(0.3e-4) - 0.3).abs() < 1e-5);
+        assert_eq!(heard(0.3), 0.3);
     }
 
     /// Ouvre le vrai micro et la vraie sortie, sans rien garder ni rien faire entendre.
@@ -421,7 +535,7 @@ mod tests {
             source: Source::Microphone {
                 device: device(eCapture),
             },
-            output: device(eRender),
+            output: Target::Device(device(eRender)),
         };
         let effects = Effects {
             studio: true,

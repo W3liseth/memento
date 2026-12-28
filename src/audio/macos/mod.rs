@@ -9,6 +9,7 @@ mod apps;
 mod hal;
 mod lane;
 mod microphone;
+mod outlets;
 mod tape;
 
 use std::collections::{BTreeMap, HashMap};
@@ -25,11 +26,12 @@ pub(crate) use microphone::Microphone;
 
 use hal::{INPUT, OUTPUT, Object};
 use lane::{Lane, Route, Settings, Source};
+use outlets::Outlet;
 
 use super::outputs::next_output;
 use super::{
-    AudioApp, Command, Device, Endpoint, MixPlan, Roster, RosterState, Shared, Snapshot, Voice,
-    is_virtual,
+    AudioApp, Command, Device, Endpoint, MixPlan, Moves, Roster, RosterState, Shared, Snapshot,
+    Voice, is_virtual,
 };
 use crate::config::{AppRule, ChannelId};
 
@@ -40,6 +42,8 @@ const ERROR_DISPLAY: Duration = Duration::from_secs(8);
 const RETRY: Duration = Duration::from_secs(3);
 /// Un canal reste ouvert après la fin d'un son : le suivant n'aura pas à attendre.
 const LINGER: Duration = Duration::from_secs(5);
+/// Attente avant de redemander une sortie que macOS a refusée.
+const REFUSAL: Duration = Duration::from_secs(60);
 /// Durée d'écoute sans aucun son qui fait soupçonner une autorisation refusée.
 const DEAF: Duration = Duration::from_secs(8);
 
@@ -56,7 +60,8 @@ fn symbol(name: &CStr) -> Option<*mut c_void> {
 }
 
 pub(super) fn run(plan: MixPlan, commands: &Receiver<Command>, shared: &Shared) {
-    let mut worker = Worker::new(plan, shared.roster.clone());
+    let mut worker = Worker::new(plan, shared);
+    outlets::clear();
     let mut next_scan = Instant::now();
     loop {
         match commands.recv_timeout(TICK) {
@@ -95,6 +100,8 @@ struct Player {
     changed: Option<Instant>,
     /// Sortie que l'application utilise d'elle-même.
     output: Option<String>,
+    /// Canal dont elle utilise la sortie, au dernier relevé.
+    placed: Option<ChannelId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -114,6 +121,11 @@ struct Slot {
 struct Worker {
     plan: MixPlan,
     roster: Roster,
+    moves: Moves,
+    /// Sorties des canaux, montrées par macOS.
+    outlets: BTreeMap<ChannelId, Outlet>,
+    /// Sortie que macOS a refusée à un canal, et quand.
+    refused: HashMap<ChannelId, (String, Instant)>,
     /// Règles des applications vues mais absentes du plan : classement automatique.
     discovered: BTreeMap<String, AppRule>,
     players: BTreeMap<Object, Player>,
@@ -138,10 +150,13 @@ struct Worker {
 }
 
 impl Worker {
-    fn new(plan: MixPlan, roster: Roster) -> Self {
+    fn new(plan: MixPlan, shared: &Shared) -> Self {
         Self {
             plan,
-            roster,
+            roster: shared.roster.clone(),
+            moves: shared.moves.clone(),
+            outlets: BTreeMap::new(),
+            refused: HashMap::new(),
             discovered: BTreeMap::new(),
             players: BTreeMap::new(),
             ignored: Vec::new(),
@@ -164,6 +179,7 @@ impl Worker {
         let result = match command {
             Command::Plan(plan) => {
                 self.plan = plan;
+                self.moves.replay(&mut self.plan);
                 Ok(())
             }
             Command::MasterVolume(volume) => {
@@ -232,7 +248,14 @@ impl Worker {
             let object: Object = hal::default_device(scope).get().ok()?;
             devices.iter().find(|(_, o)| *o == object).cloned()
         };
-        self.output = default(OUTPUT, &self.outputs);
+        let usual = self.usual_channel();
+        // Quand la sortie par défaut est celle d'un canal, le son va où il allait avant.
+        self.output = default(OUTPUT, &self.outputs).or_else(|| {
+            let last = self.output.take().filter(|_| usual.is_some());
+            let known = |(last, _)| self.outputs.iter().find(|(d, _)| *d == last);
+            let first = || self.outputs.first().filter(|_| usual.is_some());
+            last.and_then(known).or_else(first).cloned()
+        });
         self.input = default(INPUT, &self.inputs);
         if !lane::is_supported() {
             anyhow::bail!(
@@ -240,6 +263,7 @@ impl Worker {
             );
         }
 
+        self.arrange_outlets();
         let processes = apps::processes()?;
         self.players
             .retain(|process, _| processes.contains(process));
@@ -262,17 +286,110 @@ impl Worker {
                     played: None,
                     changed: None,
                     output: None,
+                    placed: None,
                 };
                 self.players.insert(process, player);
             }
             // Aucune tant que l'application ne joue pas : elle prendra celle par défaut.
             let used = apps::outputs(process);
-            let used = self.outputs.iter().find(|(_, o)| used.contains(o));
+            let mut outlets = self.outlets.iter();
+            let outlet = outlets.find(|(_, outlet)| used.contains(&outlet.object));
+            let (channel, through) = outlet.map(|(id, o)| (*id, o.output.clone())).unzip();
+            let direct = self.outputs.iter().find(|(_, o)| used.contains(o));
+            let output = through.or_else(|| direct.map(|(device, _)| device.id.clone()));
+            let is_known = output.is_some();
             if let Some(player) = self.players.get_mut(&process) {
-                player.output = used.map(|(device, _)| device.id.clone());
+                player.output = output;
+            }
+            if is_known {
+                self.find_placed(process, channel, usual);
             }
         }
         Ok(())
+    }
+
+    /// Canal dont la sortie est celle par défaut de macOS.
+    fn usual_channel(&self) -> Option<ChannelId> {
+        let object: Object = hal::default_device(OUTPUT).get().ok()?;
+        let mut outlets = self.outlets.iter();
+        let (channel, _) = outlets.find(|(_, outlet)| outlet.object == object)?;
+        Some(*channel)
+    }
+
+    /// Une application qui prend la sortie d'un canal, dans ses réglages ou par ceux de macOS,
+    /// est rangée dans ce canal.
+    fn find_placed(&mut self, process: Object, now: Option<ChannelId>, usual: Option<ChannelId>) {
+        let Some(player) = self.players.get_mut(&process) else {
+            return;
+        };
+        let is_system = player.identity.is_system();
+        if std::mem::replace(&mut player.placed, now) == now && now.is_some() || is_system {
+            return;
+        }
+        let key = player.identity.key.clone();
+        let rule = self.rule(&key);
+        let name = now.map(outlets::identifier);
+        // Déjà vue là, puis rangée ailleurs depuis Memento.
+        let is_memory = now.is_some() && rule.routed == name;
+        // Elle ne fait que suivre la sortie par défaut, et son canal est déjà choisi.
+        let follows = now == usual && rule.channel.is_some() && rule.channel != now;
+        if is_memory || now.is_some() && follows || now.is_none() && rule.routed.is_none() {
+            return;
+        }
+        let known = self.plan.apps.get_mut(&key);
+        if let Some(rule) = known.or(self.discovered.get_mut(&key)) {
+            rule.routed = name;
+            rule.channel = now.or(rule.channel);
+        }
+        if let Some(channel) = now.filter(|_| now != rule.channel) {
+            self.moves.add(&key, channel);
+        }
+    }
+
+    /// Ajoute, renomme ou retire les sorties des canaux, et les relie à la vraie sortie.
+    fn arrange_outlets(&mut self) {
+        let wanted: BTreeMap<ChannelId, String> = self
+            .plan
+            .devices()
+            .filter(|(id, _)| id.holds_apps())
+            .collect();
+        let players = &self.players;
+        self.outlets.retain(|id, outlet| {
+            // Un canal renommé attend que plus personne ne joue par sa sortie.
+            let busy = players.values().any(|p| p.playing && p.placed == Some(*id));
+            wanted
+                .get(id)
+                .is_some_and(|name| *name == outlet.name || busy)
+        });
+        let default = self.output.as_ref().map(|(device, _)| device.id.clone());
+        for (id, name) in wanted {
+            let Some(output) = self.chosen_output(Some(id)).or_else(|| default.clone()) else {
+                continue;
+            };
+            let refused = self.refused.get(&id);
+            if refused.is_some_and(|(o, at)| *o == output && at.elapsed() < REFUSAL) {
+                continue;
+            }
+            let result = match self.outlets.get_mut(&id) {
+                Some(outlet) if outlet.output == output => continue,
+                Some(outlet) => outlet.lead_to(&output),
+                None => Outlet::new(id, &name, &output).map(|outlet| {
+                    self.outlets.insert(id, outlet);
+                }),
+            };
+            match result {
+                Ok(()) => {
+                    self.refused.remove(&id);
+                }
+                Err(e) => {
+                    // Une sortie faite de plusieurs autres n'entre pas dans un périphérique.
+                    self.outlets.remove(&id);
+                    self.refused.insert(id, (output, Instant::now()));
+                    let message = format!("« {name} » n'apparaît pas dans macOS : {e:#}");
+                    self.action_error = Some((Instant::now(), message));
+                }
+            }
+        }
     }
 
     fn adopt(&mut self, identity: &Identity) {
@@ -584,6 +701,9 @@ fn endpoint(source: Option<&(Device, Object)>, scope: u32, peak: f32) -> Endpoin
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use objc2_core_audio::{kAudioHardwarePropertyDevices, kAudioObjectPropertyName};
+
+    use super::hal::Property;
     use super::*;
     use crate::audio::Mixer;
     use crate::config::Config;
@@ -692,6 +812,86 @@ pub(crate) mod tests {
             })
             .collect();
         crate::media::play_once(&samples).expect("sortie");
+    }
+
+    /// Les canaux sont des sorties de macOS : une application qui en prend une y est rangée.
+    #[test]
+    #[ignore = "change la sortie par défaut ; demande BlackHole et les autorisations de macOS"]
+    fn applications_choose_a_channel_from_the_system() {
+        use_blackhole();
+        let blackhole: Object = hal::default_device(OUTPUT).get().expect("sortie");
+        let meter = lane::Meter::open(blackhole).expect("écoute");
+        let mut config = Config::default();
+        let mixer = Mixer::spawn(MixPlan::from_config(&config)).expect("mixeur");
+        std::thread::sleep(Duration::from_secs(2));
+        let shown = || -> BTreeMap<String, Object> {
+            let all = Property::new(hal::SYSTEM, kAudioHardwarePropertyDevices, hal::GLOBAL);
+            let all = all.objects().expect("périphériques").into_iter();
+            let name = |o| Property::new(o, kAudioObjectPropertyName, hal::GLOBAL).text();
+            all.filter_map(|o| Some((name(o).ok()?, o))).collect()
+        };
+        let devices = shown();
+        println!("{devices:?}");
+        for name in [
+            "Memento Game",
+            "Memento Chat",
+            "Memento Media",
+            "Memento Aux",
+        ] {
+            assert!(devices.contains_key(name), "{name}");
+        }
+        assert!(
+            mixer
+                .snapshot()
+                .outputs
+                .iter()
+                .all(|d| !d.name.starts_with("Memento"))
+        );
+
+        let chat = devices["Memento Chat"];
+        hal::default_device(OUTPUT)
+            .set(chat)
+            .expect("canal par défaut");
+        std::thread::sleep(Duration::from_secs(1));
+        let _playing = note(0.2);
+        std::thread::sleep(Duration::from_secs(3));
+        let (direct, snapshot) = (meter.level(), mixer.snapshot());
+        println!("par le canal : {direct}, {snapshot:?}");
+        let moves = mixer.take_moves();
+        println!("rangement : {moves:?}");
+        assert_eq!(moves["afplay"], ChannelId::CHAT);
+        assert_eq!(snapshot.error, None);
+        assert_eq!(
+            snapshot.master.device.map(|d| d.name.contains("BlackHole")),
+            Some(true)
+        );
+        assert!((direct - 0.2).abs() < 0.01, "le canal s'entend");
+
+        let mut rule = AppRule {
+            channel: Some(ChannelId::CHAT),
+            trim: 1.0,
+            routed: Some(outlets::identifier(ChannelId::CHAT)),
+        };
+        config.apps.insert("afplay".to_owned(), rule.clone());
+        config.channel_mut(ChannelId::CHAT).expect("canal").volume = 0.5;
+        mixer.apply(MixPlan::from_config(&config));
+        std::thread::sleep(Duration::from_secs(2));
+        let halved = meter.level();
+        rule.channel = Some(ChannelId::GAME);
+        config.apps.insert("afplay".to_owned(), rule);
+        mixer.apply(MixPlan::from_config(&config));
+        std::thread::sleep(Duration::from_secs(8));
+        let elsewhere = meter.level();
+        println!("canal à 50 % : {halved}, rangée ailleurs : {elsewhere}");
+        assert!((halved - 0.1).abs() < 0.01, "volume du canal");
+        assert!((elsewhere - 0.2).abs() < 0.01, "rangée depuis Memento");
+        assert!(mixer.take_moves().is_empty(), "rien ne la ramène");
+        drop(mixer);
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(
+            shown().keys().all(|name| !name.starts_with("Memento")),
+            "rien ne reste"
+        );
     }
 
     /// BlackHole devient la sortie et le micro par défaut : ce qui en sort y revient.

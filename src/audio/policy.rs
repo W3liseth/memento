@@ -5,14 +5,24 @@
 //! Aucune API publique n'existe pour cela. Toute erreur est remontée sans bloquer le mixeur.
 
 use std::ffi::c_void;
+use std::mem::ManuallyDrop;
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, ensure};
+use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_DeviceDesc;
+use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::Media::Audio::{
-    EDataFlow, ERole, eCommunications, eConsole, eMultimedia, eRender,
+    EDataFlow, ERole, WAVEFORMATEX, WAVEFORMATEXTENSIBLE, eCommunications, eConsole, eMultimedia,
+    eRender,
 };
-use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
+use windows::Win32::Media::KernelStreaming::{SPEAKER_FRONT_LEFT, SPEAKER_FRONT_RIGHT};
+use windows::Win32::Media::Multimedia::KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
+use windows::Win32::System::Com::StructuredStorage::{
+    PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0,
+};
+use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, CoTaskMemFree};
+use windows::Win32::System::Variant::VT_LPWSTR;
 use windows::Win32::System::WinRT::{IActivationFactory, RoGetActivationFactory};
-use windows::core::{GUID, HRESULT, HSTRING, IUnknown, Interface, PCWSTR};
+use windows::core::{BOOL, GUID, HRESULT, HSTRING, IUnknown, Interface, PCWSTR, PWSTR};
 
 /// Objet COM dont on n'appelle qu'une méthode, désignée par sa position dans la vtable.
 struct RawObject(IUnknown);
@@ -103,24 +113,128 @@ impl AppRouter {
     }
 }
 
-/// Change le périphérique par défaut de Windows, pour tous les rôles.
-pub fn set_default_endpoint(id: &str) -> Result<()> {
+/// Réglages des périphériques, tels que les change la page « Son » de Windows.
+fn policy_config() -> Result<RawObject> {
     const CLSID: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
     const IID: GUID = GUID::from_u128(0xf8679f50_850a_41cf_9c72_430f290290c8);
+    // SAFETY: création standard d'un objet COM sur un thread initialisé.
+    let unknown: IUnknown = unsafe { CoCreateInstance(&CLSID, None, CLSCTX_ALL) }?;
+    RawObject::query(&unknown, &IID)
+        .ok_or_else(|| anyhow!("réglage des périphériques non pris en charge par ce Windows"))
+}
+
+/// Dit à Windows que les deux voies d'un périphérique sont la gauche et la droite. Sans cela,
+/// certaines applications n'envoient un son mono qu'à gauche.
+pub fn set_stereo(id: &str) -> Result<()> {
+    /// 3 méthodes d'IUnknown, puis une sans rapport.
+    const SLOT_GET_FORMAT: usize = 4;
+    const SLOT_SET_FORMAT: usize = 6;
+    type GetFormat =
+        unsafe extern "system" fn(*mut c_void, PCWSTR, BOOL, *mut *mut WAVEFORMATEX) -> HRESULT;
+    type SetFormat = unsafe extern "system" fn(
+        *mut c_void,
+        PCWSTR,
+        *const WAVEFORMATEX,
+        *const WAVEFORMATEX,
+    ) -> HRESULT;
+    const EXTRA: usize = size_of::<WAVEFORMATEXTENSIBLE>() - size_of::<WAVEFORMATEX>();
+
+    let id = HSTRING::from(id);
+    let policy = policy_config()?;
+    // SAFETY: emplacements et signatures connus de IPolicyConfig ; le format reçu est copié,
+    // après contrôle de sa taille, puis libéré par COM.
+    unsafe {
+        let get: GetFormat = policy.method(SLOT_GET_FORMAT);
+        let mut format = std::ptr::null_mut();
+        let name = PCWSTR(id.as_ptr());
+        get(policy.0.as_raw(), name, BOOL(0), &mut format).ok()?;
+        ensure!(!format.is_null(), "format inconnu");
+        let is_extended = usize::from((*format).cbSize) >= EXTRA && (*format).nChannels == 2;
+        let copy = is_extended.then(|| format.cast::<WAVEFORMATEXTENSIBLE>().read_unaligned());
+        CoTaskMemFree(Some(format.cast()));
+        let mut wanted = copy.context("format inattendu")?;
+        let stereo = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT;
+        if wanted.dwChannelMask == stereo {
+            return Ok(());
+        }
+        wanted.dwChannelMask = stereo;
+        let mut mix = wanted;
+        mix.SubFormat = KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
+        mix.Format.wBitsPerSample = 32;
+        mix.Samples.wValidBitsPerSample = 32;
+        mix.Format.nBlockAlign = 8;
+        mix.Format.nAvgBytesPerSec = mix.Format.nSamplesPerSec * 8;
+        let set: SetFormat = policy.method(SLOT_SET_FORMAT);
+        let (wanted, mix) = (&raw const wanted, &raw const mix);
+        set(policy.0.as_raw(), name, wanted.cast(), mix.cast())
+            .ok()
+            .context("réglage des voies")
+    }
+}
+
+/// Donne à un périphérique le nom affiché par Windows, qui retient sinon le premier.
+pub fn set_name(id: &str, name: &str) -> Result<()> {
+    /// 3 méthodes d'IUnknown, puis 9 sans rapport.
+    const SLOT_SET_PROPERTY: usize = 12;
+    type SetProperty = unsafe extern "system" fn(
+        *mut c_void,
+        PCWSTR,
+        BOOL,
+        *const PROPERTYKEY,
+        *const PROPVARIANT,
+    ) -> HRESULT;
+
+    let id = HSTRING::from(id);
+    let mut text: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    // Le texte vit dans `text` : ManuallyDrop empêche PropVariantClear de tenter de le libérer.
+    let value = ManuallyDrop::new(PROPVARIANT {
+        Anonymous: PROPVARIANT_0 {
+            Anonymous: ManuallyDrop::new(PROPVARIANT_0_0 {
+                vt: VT_LPWSTR,
+                wReserved1: 0,
+                wReserved2: 0,
+                wReserved3: 0,
+                Anonymous: PROPVARIANT_0_0_0 {
+                    pwszVal: PWSTR(text.as_mut_ptr()),
+                },
+            }),
+        },
+    });
+    let policy = policy_config()?;
+    // SAFETY: emplacement et signature connus de IPolicyConfig ; `value` vit pendant l'appel.
+    unsafe {
+        let set: SetProperty = policy.method(SLOT_SET_PROPERTY);
+        let id = PCWSTR(id.as_ptr());
+        set(
+            policy.0.as_raw(),
+            id,
+            BOOL(0),
+            &PKEY_Device_DeviceDesc,
+            &*value,
+        )
+        .ok()
+        .context("nom du périphérique")
+    }
+}
+
+/// Change le périphérique par défaut de Windows, pour tous les rôles.
+pub fn set_default_endpoint(id: &str) -> Result<()> {
+    [eConsole, eMultimedia, eCommunications]
+        .into_iter()
+        .try_for_each(|role| set_default_role(id, role))
+}
+
+pub fn set_default_role(id: &str, role: ERole) -> Result<()> {
     /// 3 méthodes d'IUnknown, puis 10 sans rapport.
     const SLOT_SET_DEFAULT: usize = 13;
     type SetDefault = unsafe extern "system" fn(*mut c_void, PCWSTR, ERole) -> HRESULT;
 
     let id = HSTRING::from(id);
+    let policy = policy_config()?;
     // SAFETY: emplacement et signature connus de IPolicyConfig, stables depuis Windows 7.
     unsafe {
-        let unknown: IUnknown = CoCreateInstance(&CLSID, None, CLSCTX_ALL)?;
-        let policy = RawObject::query(&unknown, &IID)
-            .ok_or_else(|| anyhow!("changement de périphérique par défaut non pris en charge"))?;
         let set: SetDefault = policy.method(SLOT_SET_DEFAULT);
-        for role in [eConsole, eMultimedia, eCommunications] {
-            set(policy.0.as_raw(), PCWSTR(id.as_ptr()), role).ok()?;
-        }
+        set(policy.0.as_raw(), PCWSTR(id.as_ptr()), role).ok()?;
     }
     Ok(())
 }

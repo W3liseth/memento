@@ -31,12 +31,12 @@ use eframe::{egui_wgpu, wgpu};
 
 use crate::audio::{self, MixPlan, Mixer, Snapshot};
 use crate::capture::{self, Event, MonitorInfo, Replay, State, Status, WindowInfo};
-use crate::config::{Appearance, CaptureConfig, ChannelId, Config, Page, Source};
+use crate::config::{AppRule, Appearance, CaptureConfig, ChannelId, Config, Page, Source};
 use crate::hotkey::{Action, Bindings, HotkeyListener};
 use crate::library::{Clip, Library, Reply};
 use crate::tray::{self, Buffer, Request, Tray};
 use crate::update::{self, Updater};
-use crate::{autostart, logo, overlay, system, window};
+use crate::{autostart, driver, logo, overlay, system, window};
 use theme::{icons, *};
 
 #[cfg(windows)]
@@ -55,6 +55,9 @@ pub fn run() -> eframe::Result {
     if has_argument(update::VERSION_ARGUMENT) {
         println!("{}", update::VERSION);
         return Ok(());
+    }
+    if let Some(code) = driver::run_command() {
+        std::process::exit(code);
     }
     if audio::run_guard() {
         return Ok(());
@@ -273,6 +276,11 @@ pub(crate) struct App {
     quitting: bool,
     autostart: bool,
 
+    /// De quoi montrer les canaux dans le système, au dernier contrôle.
+    driver: driver::State,
+    /// Installation du pilote en cours.
+    installing: Option<Receiver<anyhow::Result<bool>>>,
+
     updater: Updater,
     updates_ui: updates::UpdatesUi,
 
@@ -366,6 +374,8 @@ impl App {
             hidden,
             quitting: false,
             autostart: autostart::is_enabled(),
+            driver: driver::state(),
+            installing: None,
             updater: Updater::new(waker()),
             updates_ui,
             page: config.page,
@@ -378,6 +388,13 @@ impl App {
         app.apply_appearance(&cc.egui_ctx);
         if let Some(error) = load_error {
             app.notify_error(error);
+        }
+        // Le pilote fait partie de la mise à jour : c'est le moment de demander l'accord.
+        if std::env::args().any(|a| a == update::RESTART_ARGUMENT)
+            && app.config.system_channels
+            && app.driver == driver::State::Missing
+        {
+            app.install_driver(&cc.egui_ctx);
         }
         Ok(app)
     }
@@ -460,6 +477,7 @@ impl App {
     fn receive(&mut self, ctx: &egui::Context) {
         self.audio = self.mixer.snapshot();
         self.remember_apps();
+        self.follow_driver();
         self.smooth_meters(ctx.input(|i| i.stable_dt).min(0.1));
 
         self.status = self.replay.status();
@@ -535,8 +553,62 @@ impl App {
         self.windows = capture::list_windows();
     }
 
+    /// Fait des canaux de vrais périphériques, avec l'accord que le système demande.
+    fn install_driver(&mut self, ctx: &egui::Context) {
+        if self.installing.is_some() {
+            return;
+        }
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        let work = move || {
+            let _ = sender.send(driver::install());
+            ctx.request_repaint();
+        };
+        match std::thread::Builder::new()
+            .name("pilote".into())
+            .spawn(work)
+        {
+            Ok(_) => self.installing = Some(receiver),
+            Err(e) => self.notify_error(format!("Pilote audio non installé : {e}")),
+        }
+    }
+
+    fn follow_driver(&mut self) {
+        let Some(result) = self.installing.as_ref().and_then(|r| r.try_recv().ok()) else {
+            return;
+        };
+        self.installing = None;
+        self.driver = driver::state();
+        match result {
+            Ok(false) => self.notify("Les canaux apparaissent dans Windows".to_owned(), None),
+            Ok(true) => {
+                self.notify("Redémarrer Windows pour y voir les canaux".to_owned(), None);
+            }
+            Err(e) => {
+                // Un refus vaut pour les mises à jour suivantes : il ne se redemande pas.
+                self.config.system_channels = false;
+                self.notify_error(format!("Canaux absents de Windows : {e:#}"));
+            }
+        }
+    }
+
+    /// Les canaux font partie des périphériques du système.
+    fn has_system_channels(&self) -> bool {
+        self.config.system_channels && self.driver == driver::State::Ready
+    }
+
     /// Inscrit dans la configuration les applications rangées automatiquement.
     fn remember_apps(&mut self) {
+        for (exe, channel) in self.mixer.take_moves() {
+            let known = self.audio.apps.iter().find(|a| a.exe == exe);
+            let rule = self.config.apps.entry(exe);
+            rule.or_insert_with(|| AppRule {
+                channel: None,
+                trim: known.map_or(1.0, |app| app.rule.trim),
+                routed: None,
+            })
+            .channel = Some(channel);
+        }
         for app in &self.audio.apps {
             match self.config.apps.get_mut(&app.exe) {
                 Some(rule) => rule.routed.clone_from(&app.rule.routed),

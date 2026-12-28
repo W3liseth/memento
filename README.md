@@ -4,7 +4,7 @@ Mixeur audio par canaux et replay vidéo instantané, en Rust avec egui.
 
 ## Installer
 
-Les installeurs sont sur la [page des versions](https://github.com/W3liseth/memento/releases/latest). Aucun ne demande de droits d'administrateur.
+Les installeurs sont sur la [page des versions](https://github.com/W3liseth/memento/releases/latest). Memento s'installe sans droits d'administrateur. Sous Windows, seul le pilote audio qui ajoute les [canaux aux périphériques de son](#canaux-dans-le-système) demande un accord ; le refuser n'empêche rien d'autre de marcher.
 
 | Système | Fichier | Emplacement |
 | --- | --- | --- |
@@ -14,11 +14,11 @@ Les installeurs sont sur la [page des versions](https://github.com/W3liseth/meme
 
 **Memento n'a pas de certificat payant : Windows et macOS affichent un avertissement au premier lancement.** Sous Windows, « Informations complémentaires » puis « Exécuter quand même ». Sous macOS, ouvrir Memento une fois, puis Réglages Système > Confidentialité et sécurité > « Ouvrir quand même ».
 
-Pour désinstaller : les applications installées de Windows, la corbeille de macOS, ou le même fichier `.run` suivi de `--desinstaller`. Les clips et les réglages restent.
+Pour désinstaller : les applications installées de Windows, la corbeille de macOS, ou le même fichier `.run` suivi de `--desinstaller`. Les clips et les réglages restent. Sous Windows, retirer le pilote audio redemande l'accord d'un administrateur.
 
 ### Mises à jour
 
-Memento demande à GitHub s'il existe une nouvelle version, à l'ouverture puis toutes les 6 heures. Un bouton « Mise à jour » apparaît alors en bas du menu latéral : il montre les nouveautés, télécharge le programme, le vérifie, le remplace et rouvre Memento. Rien ne s'installe sans ce clic, et le tampon en cours est perdu au redémarrage.
+Memento demande à GitHub s'il existe une nouvelle version, à l'ouverture puis toutes les 6 heures. Un bouton « Mise à jour » apparaît alors en bas du menu latéral : il montre les nouveautés, télécharge le programme, le vérifie, le remplace et rouvre Memento. Rien ne s'installe sans ce clic, et le tampon en cours est perdu au redémarrage. Si le pilote audio manque ou a changé, Windows demande l'accord d'un administrateur à la réouverture ; un refus n'est pas redemandé.
 
 La recherche automatique se coupe dans Réglages > Version. Les notes de toutes les versions s'y relisent.
 
@@ -29,6 +29,8 @@ Le mixage, l'enregistrement et le lecteur existent sous Windows (10 2004 ou plus
 | | Windows | macOS | Linux |
 | --- | --- | --- | --- |
 | Mixage et effets | oui | macOS 14.2 ou plus récent | avec PipeWire ou PulseAudio |
+| Canaux parmi les périphériques du système | oui, avec le pilote livré ; pas sur un processeur ARM | macOS 14.2 ou plus récent | avec PipeWire ou PulseAudio |
+| Micro virtuel « Memento Micro » | oui, avec le même pilote | non : câble virtuel à installer | oui |
 | Micro Studio | oui | oui | oui |
 | Tampon et clips | oui | macOS 12.3 ou plus récent ; son des applications : 14.2 | X11, ou Wayland avec le partage d'écran du bureau |
 | Raccourcis globaux | oui | oui | X11, ou Wayland si le bureau les propose |
@@ -74,6 +76,19 @@ Six canaux de base : Master, Game, Chat, Media, Aux et Micro. Le bouton `+` à d
 - La barre d'un canal se remplit jusqu'au niveau qui en sort réellement, volume compris : elle ne dépasse jamais la poignée.
 - Double-clic sur un fader : retour à 100 %. La molette et les flèches fonctionnent aussi.
 
+### Canaux dans le système
+
+Chaque canal, sauf Master, est aussi une sortie de l'ordinateur : « Memento Game », « Memento Chat »… Elles se choisissent dans les réglages de son ou dans une application, Discord par exemple, qui est alors rangée dans ce canal. « Memento Micro » est un micro : le vôtre, avec ses effets.
+
+- Ces périphériques n'existent que quand Memento est ouvert, et suivent les canaux ajoutés ou renommés. Fermé, les applications retournent à la sortie habituelle.
+- Rien n'oblige à s'en servir : une application restée sur la sortie habituelle se range et se règle dans Memento comme avant, sans aucun retard.
+- **Une application qui joue dans l'une de ces sorties s'entend avec un léger retard sous Windows et Linux**, environ 50 ms, même sans effet : Memento reçoit le son puis le rejoue. Pour un jeu où le temps de réaction compte, laisser la sortie habituelle. Sous macOS, elle joue directement.
+- Une application qui a choisi elle-même « Memento Chat » dans ses réglages y joue tant qu'elle n'en change pas : la déplacer depuis Memento ne suffit pas toujours.
+- Prendre un canal comme sortie par défaut de l'ordinateur est possible : ce qui n'a pas encore de canal va dans celui-là, et Memento garde la vraie sortie d'avant.
+- Le réglage est dans Réglages > Canaux dans Windows (macOS, Linux).
+
+Windows demande pour cela un pilote. Memento contient celui de [Synchronous Audio Router](https://github.com/eiz/SynchronousAudioRouter) (licence MIT), signé par Microsoft, sans le modifier. L'installeur le propose, ainsi que la première mise à jour vers une version qui le contient.
+
 ### Effets par canal
 
 Chaque canal a son onglet en haut de la page, que le bouton à côté de son nom ouvre aussi. Un point sur l'onglet signale des effets allumés. Ceux de Master s'ajoutent à ceux de chaque canal.
@@ -90,7 +105,7 @@ Chaque canal a son onglet en haut de la page, que le bouton à côté de son nom
 Sur l'onglet Micro, « Micro Studio » coupe les grondements, réduit le bruit de fond, réchauffe la voix, adoucit les S et tient un volume constant. L'égaliseur du micro a six préréglages de voix.
 
 - Les clips enregistrent le micro traité, sans rien installer.
-- Pour que Discord ou un jeu l'entende, il faut un câble audio virtuel comme [VB-CABLE](https://vb-audio.com/Cable/). Choisir ce câble dans « Envoyer aussi vers », puis la sortie du même câble comme micro dans Discord.
+- Pour que Discord ou un jeu l'entende, y choisir « Memento Micro ». Sans le pilote audio de Memento, un câble virtuel comme [VB-CABLE](https://vb-audio.com/Cable/) convient aussi : le choisir dans « Envoyer aussi vers », puis prendre la sortie du même câble comme micro dans Discord.
 - « S'écouter » fait entendre le résultat, et se coupe en quittant l'onglet. À utiliser au casque.
 
 ### Mixage sous macOS
@@ -101,7 +116,8 @@ macOS n'a pas de volume par application. Memento capte donc le son de l'applicat
 - macOS affiche son témoin d'enregistrement audio tant que Memento écoute une application. Memento ne garde aucun de ces sons.
 - Il faut lancer `Memento.app`. Démarré depuis un terminal, le programme dépend de l'autorisation du terminal.
 - Avant macOS 14.2, seuls le volume général, le micro et le choix de la sortie fonctionnent.
-- Le micro traité passe par un câble virtuel comme [BlackHole](https://existential.audio/blackhole/), ou s'entend avec « S'écouter ». Le niveau du micro ne s'affiche que dans ces deux cas : le lire demande de l'ouvrir.
+- Les sorties « Memento Game »… sont des périphériques agrégés, visibles aussi dans Configuration audio et MIDI. Une sortie à plusieurs appareils ne peut pas en faire partie : Memento le signale.
+- macOS ne laisse pas une application créer un micro sans pilote. Le micro traité passe par un câble virtuel comme [BlackHole](https://existential.audio/blackhole/), ou s'entend avec « S'écouter ». Le niveau du micro ne s'affiche que dans ces deux cas : le lire demande de l'ouvrir.
 - Une sortie sans réglage de volume, comme beaucoup d'écrans, ne peut pas être réglée par Master.
 - Si Memento s'arrête, même brutalement, macOS rend leur son aux applications.
 
@@ -110,8 +126,9 @@ macOS n'a pas de volume par application. Memento capte donc le son de l'applicat
 Memento s'adresse au serveur de son du bureau : PipeWire avec `pipewire-pulse`, celui des distributions récentes, ou PulseAudio. Il n'y a rien à installer ni à autoriser.
 
 - Sans effet, Memento règle le volume et la sortie que le serveur donne déjà à chaque application : le son n'a aucun retard, et le mélangeur du bureau montre les mêmes valeurs.
-- **Un effet allumé retarde le son du canal d'environ 50 ms, plus selon la sortie.** Les applications du canal passent alors par une sortie virtuelle, « Memento Game » par exemple, visible dans le mélangeur du bureau. Elle disparaît avec le dernier effet.
-- **Micro traité** : sur l'onglet Micro, choisir « Micro Memento » dans « Envoyer aussi vers ». Memento crée ce micro, sans câble virtuel à installer ; il reste à le choisir dans Discord ou le jeu.
+- **Un effet allumé retarde le son du canal d'environ 50 ms, plus selon la sortie.** Les applications du canal passent alors par la sortie virtuelle du canal, « Memento Game » par exemple.
+- **Micro traité** : choisir « Memento Micro » dans Discord ou le jeu. Memento crée ce micro, sans câble virtuel à installer.
+- Quand une application se met à jouer dans la sortie d'un canal, le tout début du son peut manquer, environ 0,2 seconde.
 - Le niveau du micro ne s'affiche que si une application s'en sert.
 - Avec les volumes liés de PulseAudio (`flat-volumes = yes`), tous les canaux passent par une sortie virtuelle, même sans effet : baisser une application baisserait sinon toute la sortie.
 - Une application qui interdit au serveur de la déplacer garde sa sortie, et ses effets ne s'appliquent pas.
@@ -192,7 +209,8 @@ Memento se rouvre là où il était : même écran, même taille, agrandi ou non
 
 ## Limites
 
-- Memento n'installe pas de pilote audio : ses canaux n'apparaissent pas comme périphériques dans Windows, et il n'y a pas de son spatial 7.1.
+- Les sorties des canaux sont en stéréo : il n'y a pas de son spatial 7.1.
+- Le pilote audio de Windows est récent et peu répandu. En cas de souci, le retirer en désinstallant Memento, ou couper son usage dans Réglages > Canaux dans Windows.
 - Pour appliquer des effets, Memento rend l'application presque muette et rejoue son son lui-même. S'il s'arrête brutalement, un second processus `memento.exe` rend son volume à l'application. Après une coupure de courant, c'est l'ouverture suivante de Memento qui s'en charge.
 - Les effets ne touchent pas les sons système.
 - Le choix de sortie par application passe par une interface non documentée de Windows, celle qu'utilise le mélangeur de volume. Une mise à jour de Windows peut la casser ; l'application l'affiche alors.
@@ -220,6 +238,7 @@ Ce qui dépend du système est dans des fichiers `windows`, `macos`, `linux` et 
 | Module | Rôle |
 | --- | --- |
 | `audio` | Sessions WASAPI, prises Core Audio ou serveur de son de Linux, volumes, routage par application, traitement du son |
+| `driver` | Installation et retrait du pilote audio de Windows |
 | `effects` | Réglages des effets et préréglages |
 | `capture` | Capture (Windows Graphics Capture, ScreenCaptureKit, X11 ou portail), encodage H.264, tampon sur disque, export MP4 |
 | `hotkey` | Raccourcis clavier globaux |

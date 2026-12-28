@@ -32,4 +32,6 @@ sleep 3
 
 sw_vers
 system_profiler SPAudioDataType
-"$program" --ignored --exact --nocapture audio::macos::tests::the_mixer_controls_what_is_heard
+for name in the_mixer_controls_what_is_heard applications_choose_a_channel_from_the_system; do
+    "$program" --ignored --exact --nocapture "audio::macos::tests::$name"
+done

@@ -20,8 +20,8 @@ pub(super) const GLOBAL: u32 = kAudioObjectPropertyScopeGlobal;
 pub(super) const INPUT: u32 = kAudioObjectPropertyScopeInput;
 pub(super) const OUTPUT: u32 = kAudioObjectPropertyScopeOutput;
 
-/// Début de l'identifiant des périphériques que Memento crée pour lui-même.
-pub(super) const OWN: &str = "memento-";
+/// Début de l'identifiant des périphériques que Memento crée.
+pub(super) const OWN: &str = "memento";
 
 /// Types que Core Audio échange tels quels.
 ///

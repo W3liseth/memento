@@ -12,7 +12,7 @@ mod lane;
 mod loudspeaker;
 mod pulse;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::CString;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -40,8 +40,8 @@ use pulse::{Connection, Event, moved, position, property, tolerate};
 
 use super::outputs::next_output;
 use super::{
-    AudioApp, Command, Device, Endpoint, MixPlan, OWN_MICROPHONE, Roster, RosterState, Shared,
-    Snapshot, Voice, is_virtual,
+    AudioApp, Command, Device, Endpoint, MixPlan, Moves, OWN_MICROPHONE, Roster, RosterState,
+    Shared, Snapshot, Voice, is_virtual,
 };
 use crate::config::{AppRule, ChannelId};
 
@@ -64,11 +64,7 @@ const STALE: Duration = Duration::from_millis(150);
 pub(super) fn run(mut plan: MixPlan, commands: &Receiver<Command>, shared: &Shared) {
     let mut discovered = BTreeMap::new();
     loop {
-        let failure = match Worker::open(
-            plan.clone(),
-            std::mem::take(&mut discovered),
-            shared.roster.clone(),
-        ) {
+        let failure = match Worker::open(plan.clone(), std::mem::take(&mut discovered), shared) {
             Ok(mut worker) => {
                 let result = worker.work(commands, shared);
                 plan.clone_from(&worker.plan);
@@ -106,6 +102,8 @@ struct Stream {
     applied_mute: Option<bool>,
     /// Sortie demandée par Memento ; `None` laisse faire le serveur.
     asked: Option<String>,
+    /// Canal dont l'utilisateur a donné la sortie à l'application, depuis son bureau.
+    placed: Option<ChannelId>,
     /// Mesure du niveau : sa voie, et la sortie écoutée.
     meter: Option<(u32, u32)>,
     meter_failed: Option<Instant>,
@@ -127,6 +125,8 @@ impl Stream {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 enum LaneKey {
     Channel(ChannelId),
+    /// Vers le micro que Memento crée.
+    Own,
     Cable,
     Monitor,
 }
@@ -140,6 +140,7 @@ struct Slot {
 struct Worker {
     server: Connection,
     roster: Roster,
+    moves: Moves,
     plan: MixPlan,
     /// Règles des applications vues mais absentes du plan : classement automatique.
     discovered: BTreeMap<String, AppRule>,
@@ -147,6 +148,8 @@ struct Worker {
     sinks: Vec<SinkInfo>,
     sources: Vec<SourceInfo>,
     output: Option<String>,
+    /// Sortie par défaut du serveur, même quand c'est une de Memento.
+    usual: Option<String>,
     /// Dernier changement de la sortie par défaut.
     switched: Option<Instant>,
     input: Option<String>,
@@ -157,9 +160,13 @@ struct Worker {
     mic_peak: (f32, Option<Instant>),
     slots: BTreeMap<LaneKey, Slot>,
     failed: HashMap<LaneKey, Instant>,
-    /// Sorties virtuelles des canaux à effets, avec leur module.
-    channels: BTreeMap<ChannelId, u32>,
+    /// Sorties virtuelles des canaux, avec leur module et leur nom.
+    channels: BTreeMap<ChannelId, (u32, String)>,
+    /// Canaux que Memento rejoue en entier, et pas seulement pour qui a choisi leur sortie.
+    treated: BTreeSet<ChannelId>,
     used: BTreeMap<ChannelId, Instant>,
+    /// Dernier changement de nom d'une sortie, qui demande de la recréer.
+    renamed: Option<Instant>,
     /// Modules du micro virtuel.
     microphone: Vec<u32>,
     /// Dernier essai de rebranchement de ce micro.
@@ -176,6 +183,10 @@ fn name_of(channel: ChannelId) -> String {
     format!("{OWN}{}", channel.0)
 }
 
+fn channel_of(sink: &str) -> Option<ChannelId> {
+    sink.strip_prefix(OWN)?.parse().ok().map(ChannelId)
+}
+
 fn lossy(name: &CString) -> String {
     name.to_string_lossy().into_owned()
 }
@@ -186,7 +197,7 @@ fn is_ours(props: &Props) -> bool {
 }
 
 impl Worker {
-    fn open(plan: MixPlan, discovered: BTreeMap<String, AppRule>, roster: Roster) -> Result<Self> {
+    fn open(plan: MixPlan, discovered: BTreeMap<String, AppRule>, shared: &Shared) -> Result<Self> {
         let mut server = Connection::open()?;
         // Restes d'un arrêt brutal de l'ordinateur ou du garde.
         guard::hand_back(&mut server, &Returns::new())?;
@@ -198,13 +209,15 @@ impl Worker {
         server.tell(protocol::Command::Subscribe(mask))?;
         Ok(Self {
             server,
-            roster,
+            roster: shared.roster.clone(),
+            moves: shared.moves.clone(),
             plan,
             discovered,
             streams: BTreeMap::new(),
             sinks: Vec::new(),
             sources: Vec::new(),
             output: None,
+            usual: None,
             switched: None,
             input: None,
             mic_in_use: false,
@@ -214,7 +227,9 @@ impl Worker {
             slots: BTreeMap::new(),
             failed: HashMap::new(),
             channels: BTreeMap::new(),
+            treated: BTreeSet::new(),
             used: BTreeMap::new(),
+            renamed: None,
             microphone: Vec::new(),
             plugged: None,
             guard: None,
@@ -251,11 +266,13 @@ impl Worker {
             if self.appeared || self.changed && due(RESCAN_SOON) || due(RESCAN) {
                 self.rescan()?;
             }
-            self.open_microphone()?;
             let wanted = self.wanted_lanes();
             self.direct_lanes(&wanted)?;
             self.apply_plan(&wanted)?;
             self.close_lanes(&wanted)?;
+            // Après ce qui s'entend déjà : le serveur prend son temps pour chaque sortie.
+            self.open_channels()?;
+            self.open_microphone()?;
             self.measure()?;
             self.publish(shared);
         }
@@ -340,6 +357,7 @@ impl Worker {
         let result = match command {
             Command::Plan(plan) => {
                 self.plan = plan;
+                self.moves.replay(&mut self.plan);
                 Ok(())
             }
             Command::MasterVolume(volume) => self.for_used_outputs(|sink| {
@@ -493,13 +511,18 @@ impl Worker {
 
         // Une sortie virtuelle de Memento n'est jamais celle où rejouer le son.
         let outputs = self.outputs();
-        let named = info.default_sink_name.as_ref().map(lossy);
-        let output = named
-            .filter(|name| outputs.iter().any(|d| d.id == *name))
+        let usual = info.default_sink_name.as_ref().map(lossy);
+        let real = |name: &String| outputs.iter().any(|d| d.id == *name);
+        // Quand la sortie par défaut est celle d'un canal, le son va où il allait avant.
+        let output = usual
+            .clone()
+            .filter(real)
+            .or_else(|| self.output.clone().filter(real))
             .or_else(|| outputs.first().map(|d| d.id.clone()));
-        if self.output != output {
+        if self.output != output || self.usual != usual {
             self.switched = Some(Instant::now());
             self.output = output;
+            self.usual = usual;
         }
         let named = info.default_source_name.as_ref().map(lossy);
         self.input = named.filter(|name| self.inputs().iter().any(|d| d.id == *name));
@@ -521,6 +544,7 @@ impl Worker {
         self.plug_microphone(&listeners)?;
 
         let mut known = std::mem::take(&mut self.streams);
+        let mut arrived = BTreeSet::new();
         for input in inputs {
             // Sans application derrière lui, un son vient du serveur lui-même.
             let client = clients.iter().find(|c| Some(c.index) == input.client_index);
@@ -541,12 +565,14 @@ impl Worker {
                         property(&input.props, key).or_else(|| property(&client.props, key))
                     });
                     self.adopt(&identity, &input);
+                    arrived.insert(index);
                     Stream {
                         info: input,
                         identity,
                         applied_gain: None,
                         applied_mute: None,
                         asked: None,
+                        placed: None,
                         meter: None,
                         meter_failed: None,
                         peak: 0.0,
@@ -557,7 +583,50 @@ impl Worker {
             self.streams.insert(index, stream);
         }
         self.find_displaced();
+        self.find_placed(&arrived);
         Ok(())
+    }
+
+    /// Une application envoyée sur la sortie d'un canal, depuis les réglages du bureau ou les
+    /// siens, est rangée dans ce canal.
+    fn find_placed(&mut self, arrived: &BTreeSet<u32>) {
+        let usual = self.usual.as_deref().and_then(channel_of);
+        for index in self.streams.keys().copied().collect::<Vec<_>>() {
+            let stream = &self.streams[&index];
+            let key = stream.identity.key.clone();
+            let rule = self.rule(&key);
+            let mut sinks = self.sinks.iter();
+            let sink = sinks.find(|s| s.index == stream.info.sink_index);
+            let sink = sink
+                .map(|s| lossy(&s.name))
+                .filter(|s| channel_of(s).is_some());
+            let mut placed = stream.placed.filter(|id| rule.channel == Some(*id));
+            if let Some(name) = sink.filter(|name| stream.asked.as_ref() != Some(name))
+                && !stream.identity.is_system()
+            {
+                let id = channel_of(&name);
+                // Le serveur l'y remet de lui-même, en souvenir de la dernière fois.
+                let is_memory = arrived.contains(&index) && rule.routed.as_ref() == Some(&name);
+                // Elle ne fait que suivre la sortie par défaut, et son canal est déjà choisi.
+                let follows = id == usual && rule.channel.is_some() && rule.channel != id;
+                if !is_memory && !follows {
+                    placed = id;
+                }
+            }
+            if let Some(stream) = self.streams.get_mut(&index) {
+                if placed.is_some() && placed != stream.placed {
+                    stream.asked = placed.map(name_of);
+                }
+                stream.placed = placed;
+            }
+            if let Some(id) = placed.filter(|_| placed != rule.channel) {
+                let known = self.plan.apps.get_mut(&key);
+                if let Some(rule) = known.or(self.discovered.get_mut(&key)) {
+                    (rule.channel, rule.routed) = (Some(id), Some(name_of(id)));
+                }
+                self.moves.add(&key, id);
+            }
+        }
     }
 
     /// Une application jamais vue garde le volume que l'utilisateur lui avait donné : il devient
@@ -595,10 +664,13 @@ impl Worker {
 
     /// Crée ou retire le micro virtuel, que les autres applications peuvent choisir.
     fn open_microphone(&mut self) -> Result<()> {
-        let wanted = self.plan.microphone.cable.as_deref() == Some(OWN_MICROPHONE);
-        if wanted && self.microphone.is_empty() && !self.is_waiting(LaneKey::Cable) {
+        let shown = self.plan.devices().find(|(id, _)| *id == ChannelId::MIC);
+        let wanted =
+            shown.is_some() || self.plan.microphone.cable.as_deref() == Some(OWN_MICROPHONE);
+        if wanted && self.microphone.is_empty() && !self.is_waiting(LaneKey::Own) {
+            let label = shown.map_or_else(|| "Memento Micro".to_owned(), |(_, name)| plain(&name));
             let source = format!(
-                "master={OWN_MICROPHONE}.monitor source_name={OWN_MICROPHONE}.source source_properties=\"device.description='Micro Memento'\""
+                "master={OWN_MICROPHONE}.monitor source_name={OWN_MICROPHONE}.source source_properties=\"device.description='{label}'\""
             );
             let made = self
                 .add_sink(OWN_MICROPHONE, "Memento, micro traité")
@@ -608,7 +680,7 @@ impl Worker {
                 });
             match made {
                 Ok(module) => self.microphone.push(module),
-                Err(e) => self.give_up(LaneKey::Cable, e.context("création du micro virtuel"))?,
+                Err(e) => self.give_up(LaneKey::Own, e.context("création du micro virtuel"))?,
             }
             self.changed = true;
         }
@@ -619,6 +691,60 @@ impl Worker {
             }
         }
         Ok(())
+    }
+
+    /// Crée les sorties virtuelles des canaux, que les autres applications peuvent choisir. Une à
+    /// la fois : pendant ce temps, rien d'autre n'avance.
+    fn open_channels(&mut self) -> Result<()> {
+        let devices: Vec<_> = self
+            .plan
+            .devices()
+            .filter(|(id, _)| id.holds_apps())
+            .collect();
+        for (id, name) in devices {
+            let label = plain(&name);
+            let sink = self.sink(&name_of(id)).map(|s| s.index);
+            let mut streams = self.streams.values();
+            if let Some((module, current)) = self.channels.get(&id) {
+                // Un canal renommé attend que plus rien ne passe par sa sortie.
+                let busy = streams.any(|s| Some(s.info.sink_index) == sink)
+                    || self.slots.contains_key(&LaneKey::Channel(id));
+                if *current == label || busy || self.renamed.is_some_and(|at| at.elapsed() < RETRY)
+                {
+                    continue;
+                }
+                let module = *module;
+                self.renamed = Some(Instant::now());
+                self.channels.remove(&id);
+                tolerate(self.server.tell(protocol::Command::UnloadModule(module)))?;
+            }
+            if self.open_channel(id, label)? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Rend `false` si le serveur l'a refusé : à retenter plus tard.
+    fn open_channel(&mut self, id: ChannelId, label: String) -> Result<bool> {
+        let key = LaneKey::Channel(id);
+        if self.channels.contains_key(&id) {
+            return Ok(true);
+        }
+        if self.is_waiting(key) {
+            return Ok(false);
+        }
+        match self.add_sink(&name_of(id), &label) {
+            Ok(module) => {
+                self.channels.insert(id, (module, label));
+                self.rescan()?;
+                Ok(true)
+            }
+            Err(e) => {
+                self.give_up(key, e.context("création de la sortie d'un canal"))?;
+                Ok(false)
+            }
+        }
     }
 
     /// Jusqu'à la version 0.3.48 au moins, PipeWire branche le micro virtuel sur le vrai micro au
@@ -694,6 +820,7 @@ impl Worker {
         self.used.retain(|_, at| now - *at < LINGER);
 
         let mut wanted = BTreeMap::new();
+        self.treated.clear();
         for &channel in self.used.keys() {
             let effects = self.plan.effects(channel);
             let output = self.chosen_output(Some(channel));
@@ -703,7 +830,11 @@ impl Worker {
             // Avec des volumes liés, baisser une application baisserait toute la sortie : Memento
             // rejoue alors aussi les canaux sans effet.
             let is_flat = self.sink(&output).is_some_and(guard::is_flat);
-            if !effects.is_empty() || is_flat && channel != ChannelId::MASTER {
+            let whole = !effects.is_empty() || is_flat && channel != ChannelId::MASTER;
+            if whole {
+                self.treated.insert(channel);
+            }
+            if whole || self.streams.values().any(|s| s.placed == Some(channel)) {
                 let source = format!("{}.monitor", name_of(channel));
                 let volume = self.plan.gain(Some(channel));
                 let settings = Settings { effects, volume };
@@ -715,12 +846,15 @@ impl Worker {
         }
 
         let cable = self.plan.microphone.cable.as_deref();
-        let cable = cable.filter(|name| {
-            let ready = *name != OWN_MICROPHONE || self.mic_wanted;
-            ready && self.sink(name).is_some()
-        });
+        let known = |name: &&str| self.sink(name).is_some();
+        let cable = cable.filter(|name| *name != OWN_MICROPHONE).filter(known);
+        let own = self.mic_wanted.then_some(OWN_MICROPHONE).filter(known);
         let monitor = self.output.as_deref().filter(|_| self.plan.monitor);
-        for (key, output) in [(LaneKey::Cable, cable), (LaneKey::Monitor, monitor)] {
+        for (key, output) in [
+            (LaneKey::Own, own),
+            (LaneKey::Cable, cable),
+            (LaneKey::Monitor, monitor),
+        ] {
             if let (Some(output), Some(source)) = (output, self.real_microphone()) {
                 let output = output.to_owned();
                 let settings = Settings {
@@ -775,26 +909,17 @@ impl Worker {
             }
             let label = match key {
                 LaneKey::Channel(id) => self.plan.channel(*id).map_or("Son", |c| &c.name),
-                LaneKey::Cable | LaneKey::Monitor => "Micro",
+                LaneKey::Own | LaneKey::Cable | LaneKey::Monitor => "Micro",
             };
             let label = format!("Memento {}", plain(label));
             if let LaneKey::Channel(id) = key
-                && !self.channels.contains_key(id)
+                && !self.open_channel(*id, label.clone())?
             {
-                match self.add_sink(&name_of(*id), &label) {
-                    Ok(module) => {
-                        self.channels.insert(*id, module);
-                        self.rescan()?;
-                    }
-                    Err(e) => {
-                        self.give_up(*key, e.context("création du canal à effets"))?;
-                        continue;
-                    }
-                }
+                continue;
             }
             let channel = match key {
                 LaneKey::Channel(id) => Some((*id, self.roster.clone())),
-                LaneKey::Cable | LaneKey::Monitor => None,
+                LaneKey::Own | LaneKey::Cable | LaneKey::Monitor => None,
             };
             let lane = Lane::start(route.clone(), settings.clone(), &label, channel)?;
             // Des deux canaux précédents, garder celui qui s'entend.
@@ -810,10 +935,12 @@ impl Worker {
     /// Ferme les canaux qui ne servent plus, une fois leurs applications sorties.
     fn close_lanes(&mut self, wanted: &BTreeMap<LaneKey, (Route, Settings)>) -> Result<()> {
         self.slots.retain(|key, _| wanted.contains_key(key));
-        let idle = |id: &ChannelId| !wanted.contains_key(&LaneKey::Channel(*id));
+        let shown: BTreeSet<_> = self.plan.devices().map(|(id, _)| id).collect();
+        let idle =
+            |id: &ChannelId| !shown.contains(id) && !wanted.contains_key(&LaneKey::Channel(*id));
         let closing: Vec<_> = self.channels.keys().copied().filter(idle).collect();
         for id in closing {
-            if let Some(module) = self.channels.remove(&id) {
+            if let Some((module, _)) = self.channels.remove(&id) {
                 tolerate(self.server.tell(protocol::Command::UnloadModule(module)))?;
                 self.changed = true;
             }
@@ -837,11 +964,15 @@ impl Worker {
             let rule = self.rule(&stream.identity.key);
             let id = rule.channel.unwrap_or(ChannelId::MASTER);
             let key = LaneKey::Channel(id);
+            let is_placed = stream.placed == Some(id);
             let slot = self.slots.get(&key).filter(|slot| {
                 let heard = slot.lane.is_ready() || slot.leaving.is_some();
-                heard && wanted.contains_key(&key) && !stream.identity.is_system()
+                let concerned = is_placed || self.treated.contains(&id);
+                heard && concerned && wanted.contains_key(&key) && !stream.identity.is_system()
             });
-            let treated = slot.map(|_| name_of(id));
+            // Où l'utilisateur l'a mise, elle attend que le canal s'ouvre.
+            let waits = is_placed && !self.failed.contains_key(&key);
+            let treated = (slot.is_some() || waits).then(|| name_of(id));
             // Le volume d'un canal traité s'applique après ses effets.
             let level = if treated.is_some() {
                 1.0
@@ -927,6 +1058,14 @@ impl Worker {
         let Some(stream) = self.streams.get_mut(&index) else {
             return Ok(());
         };
+        // De quoi reconnaître, plus tard, un souvenir du serveur.
+        if let Some(name) = target.as_ref().filter(|name| channel_of(name).is_some()) {
+            let key = &stream.identity.key;
+            let known = self.plan.apps.get_mut(key);
+            if let Some(rule) = known.or(self.discovered.get_mut(key)) {
+                rule.routed = Some(name.clone());
+            }
+        }
         stream.asked = target;
         if elsewhere && refusal.is_none() {
             stream.info.sink_index = sink;
@@ -1110,7 +1249,7 @@ impl Worker {
                         *level = level.max(peak);
                     }
                 }
-                LaneKey::Cable | LaneKey::Monitor => voice = voice.max(peak),
+                LaneKey::Own | LaneKey::Cable | LaneKey::Monitor => voice = voice.max(peak),
             }
         }
         if self.mic_peak.1.is_some_and(|at| at.elapsed() < STALE) {
@@ -1461,7 +1600,12 @@ pub(crate) mod tests {
         let name = "audio::linux::tests::a_mixer_that_will_be_killed";
         let other = other.args(["--ignored", "--exact", name]).spawn();
         let mut other = Running(other.expect("second Memento"));
-        wait(3.0);
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_secs(8) && !near(headset.level(), 0.1) {
+            wait(0.2);
+        }
+        println!("second Memento prêt en {:?}", began.elapsed());
+        wait(1.0);
         let held = headset.level();
         other.0.kill().expect("arrêt brutal");
         wait(1.5);
@@ -1514,5 +1658,105 @@ pub(crate) mod tests {
         assert!(snapshot.mic_in_use, "le micro sert");
         assert!(near(heard, 0.4), "la voix est amplifiée");
         assert!(near(snapshot.levels[&ChannelId::MIC], 0.4), "niveau montré");
+    }
+
+    /// Donne à l'application une autre sortie, comme le ferait le mélangeur du bureau.
+    fn send_to(binary: &str, output: &str) {
+        let mut server = Connection::open().expect("serveur");
+        let inputs: SinkInputInfoList = server
+            .ask(protocol::Command::GetSinkInputInfoList)
+            .expect("sons");
+        let own = |i: &&SinkInputInfo| {
+            property(&i.props, c"application.process.binary").as_deref() == Some(binary)
+        };
+        let index = inputs.iter().find(own).expect("application").index;
+        let order = protocol::Command::MoveSinkInput(MoveStreamParams {
+            index: Some(index),
+            device_index: None,
+            device_name: Some(CString::new(output).expect("nom")),
+        });
+        server.tell(order).expect("déplacement");
+    }
+
+    #[test]
+    #[ignore = "demande un serveur de son préparé pour l'essai"]
+    fn applications_choose_a_channel_from_the_system() {
+        let headset = Listener::on("casque.monitor");
+        let mut config = config_with(1.0);
+        let mixer = Mixer::spawn(MixPlan::from_config(&config)).expect("mixeur");
+        wait(2.0);
+        let mut server = Connection::open().expect("serveur");
+        let mut shown = || {
+            let sinks: SinkInfoList = server
+                .ask(protocol::Command::GetSinkInfoList)
+                .expect("sorties");
+            let own = sinks.iter().filter(|s| is_own(s));
+            let names = own.map(|s| {
+                (
+                    lossy(&s.name),
+                    s.description.as_ref().map_or_else(String::new, lossy),
+                )
+            });
+            names.collect::<BTreeMap<_, _>>()
+        };
+        let sinks = shown();
+        println!("{sinks:?}");
+        for (id, name) in [(1, "Game"), (2, "Chat"), (3, "Media"), (4, "Aux")] {
+            assert_eq!(sinks[&format!("memento.{id}")], format!("Memento {name}"));
+        }
+
+        let _player = note(0.2, "memento-essai", None);
+        wait(1.5);
+        assert!(near(headset.level(), 0.2), "sans rien changer");
+        send_to("memento-essai", "memento.2");
+        wait(1.5);
+        assert!(near(headset.level(), 0.2), "le canal choisi s'entend");
+        let moves = mixer.take_moves();
+        println!("rangement : {moves:?}");
+        assert_eq!(moves["memento-essai"], ChannelId::CHAT);
+        let rule = config.apps.get_mut("memento-essai").expect("règle");
+        rule.channel = Some(ChannelId::CHAT);
+        config.channel_mut(ChannelId::CHAT).expect("canal").volume = 0.5;
+        mixer.apply(MixPlan::from_config(&config));
+        wait(1.5);
+        let snapshot = mixer.snapshot();
+        println!("{} {snapshot:?}", headset.level());
+        assert_eq!(snapshot.error, None);
+        assert!(near(headset.level(), 0.1), "volume du canal choisi");
+        assert!(near(snapshot.levels[&ChannelId::CHAT], 0.1), "niveau");
+
+        // Rangée ailleurs depuis Memento, elle quitte cette sortie.
+        let rule = config.apps.get_mut("memento-essai").expect("règle");
+        rule.channel = Some(ChannelId::GAME);
+        mixer.apply(MixPlan::from_config(&config));
+        wait(1.5);
+        assert!(near(headset.level(), 0.2), "rangée depuis Memento");
+        assert!(mixer.take_moves().is_empty(), "rien ne la ramène");
+
+        // La sortie d'un canal devient celle du système : le son garde sa vraie sortie.
+        mixer.set_default_output("memento.4".to_owned());
+        wait(2.0);
+        let snapshot = mixer.snapshot();
+        println!("{} {:?}", headset.level(), snapshot.master);
+        assert!(near(headset.level(), 0.2), "canal par défaut");
+        assert!(mixer.take_moves().is_empty(), "un canal déjà choisi reste");
+        let device = snapshot.master.device.map(|d| d.id);
+        assert_eq!(device.as_deref(), Some("casque"));
+
+        config.system_channels = false;
+        mixer.apply(MixPlan::from_config(&config));
+        wait(1.5);
+        let mut left = shown();
+        println!("restent : {left:?}");
+        let sinks: SinkInfoList = Connection::open()
+            .expect("serveur")
+            .ask(protocol::Command::GetSinkInfoList)
+            .expect("sorties");
+        if sinks.iter().any(guard::is_flat) {
+            // Avec des volumes liés, les canaux qui viennent de servir gardent la leur.
+            left.retain(|name, _| name == "memento.4" || name == OWN_MICROPHONE);
+        }
+        assert!(left.is_empty(), "réglage éteint");
+        assert!(near(headset.level(), 0.2), "réglage éteint, le son reste");
     }
 }

@@ -11,7 +11,7 @@ use windows::Win32::System::Com::StructuredStorage::{
     PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0,
 };
 use windows::Win32::System::Threading::{
-    AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW, CreateEventW,
+    AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW, CreateEventW, SetEvent,
     WaitForSingleObject,
 };
 use windows::Win32::System::Variant::VT_BLOB;
@@ -33,11 +33,21 @@ impl Ready {
         self.0
     }
 
+    pub fn set(&self) {
+        // SAFETY: handle valide tant que `self` vit.
+        let _ = unsafe { SetEvent(self.0) };
+    }
+
     pub fn wait(&self, milliseconds: u32) {
         // SAFETY: handle valide tant que `self` vit.
         unsafe { WaitForSingleObject(self.0, milliseconds) };
     }
 }
+
+// SAFETY: un événement se déclenche et s'attend depuis n'importe quel thread.
+unsafe impl Send for Ready {}
+// SAFETY: idem.
+unsafe impl Sync for Ready {}
 
 impl Drop for Ready {
     fn drop(&mut self) {

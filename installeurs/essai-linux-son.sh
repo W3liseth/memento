@@ -5,7 +5,7 @@
 set -eu
 
 servers="pulseaudio pulseaudio-lie pipewire"
-tests="the_mixer_controls_what_is_heard other_applications_hear_the_treated_microphone"
+tests="the_mixer_controls_what_is_heard other_applications_hear_the_treated_microphone applications_choose_a_channel_from_the_system"
 
 start_server() {
     XDG_RUNTIME_DIR=$(mktemp -d)
@@ -89,7 +89,7 @@ JSON
     pactl list short sink-inputs
     ${CAPTURE:-import -window root} target/essai/linux.png
     cat target/essai/linux.txt
-    test "$(pactl list short sinks | grep -c memento)" = 2
+    test "$(pactl list short sinks | grep -c memento)" = 5
     pactl list short sources | grep -q memento.micro.source
     kill -9 "$memento"
     sleep 2

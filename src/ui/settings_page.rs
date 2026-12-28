@@ -7,8 +7,9 @@ use eframe::egui::{
 
 use super::App;
 use super::theme::{self, icons, *};
-use super::widgets::{focus_ring, hint, section, slider, switch, warning};
-use crate::autostart;
+use super::widgets::{button, focus_ring, hint, section, slider, switch, warning};
+use crate::driver::{self, State};
+use crate::{autostart, system};
 
 impl App {
     pub(super) fn settings_page(&mut self, ui: &mut Ui) {
@@ -16,11 +17,60 @@ impl App {
             ui.set_max_width(720.0);
             ui.spacing_mut().item_spacing.y = 10.0;
             section(ui, "Apparence", |ui| self.appearance(ui));
+            let title = format!("Canaux dans {}", system::NAME);
+            section(ui, &title, |ui| self.system_channels(ui));
             if cfg!(windows) {
                 self.windows_settings(ui);
             }
             section(ui, "Version", |ui| self.version_settings(ui));
         });
+    }
+
+    fn system_channels(&mut self, ui: &mut Ui) {
+        if let State::Unsupported(reason) = self.driver {
+            hint(ui, reason);
+            return;
+        }
+        let before = self.config.system_channels;
+        let label = format!("Ajouter les canaux aux périphériques de {}", system::NAME);
+        switch(ui, &mut self.config.system_channels, &label);
+        if self.installing.is_some() {
+            hint(ui, "Installation du pilote audio…");
+            return;
+        }
+        if !self.config.system_channels {
+            hint(
+                ui,
+                "Les canaux n'existent que dans Memento, qui y range les applications.",
+            );
+            return;
+        }
+        if self.driver == State::Missing {
+            hint(
+                ui,
+                "Il faut un pilote audio, installé une fois pour toutes. Windows demande l'accord d'un administrateur.",
+            );
+            let asked = button(ui, Some(icons::DOWNLOAD_SIMPLE), "Installer le pilote").clicked();
+            if asked || !before {
+                self.install_driver(ui.ctx());
+            }
+            return;
+        }
+        let example = if cfg!(target_os = "macos") {
+            "Chaque canal est une sortie, « Memento Game » par exemple. Une application qui la choisit est rangée dans ce canal. Ces sorties disparaissent quand Memento se ferme."
+        } else {
+            "Chaque canal est une sortie, « Memento Game » par exemple. Une application qui la choisit est rangée dans ce canal, avec un léger retard du son. « Memento Micro » est le micro traité. Ces périphériques disparaissent quand Memento se ferme."
+        };
+        hint(ui, example);
+        if cfg!(windows) {
+            let link = ui.link(RichText::new("Licence du pilote audio").color(muted()));
+            Popup::menu(&link)
+                .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| {
+                    ui.set_max_width(520.0);
+                    hint(ui, driver::LICENSE);
+                });
+        }
     }
 
     fn windows_settings(&mut self, ui: &mut Ui) {
