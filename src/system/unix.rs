@@ -29,6 +29,17 @@ pub fn now_ticks() -> i64 {
     (START.get_or_init(Instant::now).elapsed().as_nanos() / 100) as i64
 }
 
+/// Fait passer le thread courant après les autres : un travail de fond ne ralentit pas un jeu.
+pub fn step_aside() {
+    // SAFETY: ne change que le thread courant, que Linux désigne par zéro ; un refus le laisse
+    // comme il était.
+    #[cfg(target_os = "linux")]
+    let _ = unsafe { libc::setpriority(libc::PRIO_PROCESS, 0, 10) };
+    // SAFETY: ne change que le thread courant ; un refus le laisse comme il était.
+    #[cfg(target_os = "macos")]
+    let _ = unsafe { libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0) };
+}
+
 pub(super) fn config_dir() -> PathBuf {
     dirs::config_dir()
         .unwrap_or_else(std::env::temp_dir)

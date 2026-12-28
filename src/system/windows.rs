@@ -16,8 +16,9 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows::Win32::System::Threading::{
-    CreateMutexW, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-    QueryFullProcessImageNameW,
+    CreateMutexW, GetCurrentThread, OpenProcess, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, SetThreadPriority,
+    THREAD_PRIORITY_BELOW_NORMAL,
 };
 use windows::Win32::UI::Shell::{
     FOLDERID_LocalAppData, FOLDERID_RoamingAppData, FOLDERID_Videos, KF_FLAG_DEFAULT,
@@ -113,6 +114,12 @@ pub fn now_ticks() -> i64 {
     // SAFETY: pointeur valide vers un i64 local.
     let _ = unsafe { QueryPerformanceCounter(&mut counter) };
     (i128::from(counter) * i128::from(TICKS_PER_SECOND) / i128::from(frequency)) as i64
+}
+
+/// Fait passer le thread courant après les autres : un travail de fond ne ralentit pas un jeu.
+pub fn step_aside() {
+    // SAFETY: pseudo-handle du thread courant ; un refus le laisse comme il était.
+    let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
 }
 
 /// Copie puis libère une chaîne allouée par COM.

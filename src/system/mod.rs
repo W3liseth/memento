@@ -22,7 +22,7 @@ use windows as os;
 
 #[cfg(windows)]
 pub use os::{ComGuard, friendly_name, process_path, take_com_string};
-pub use os::{MediaSession, SingleInstance, now_ticks};
+pub use os::{MediaSession, SingleInstance, now_ticks, step_aside};
 
 /// Unités de temps de Media Foundation et de WASAPI, reprises partout : 100 ns.
 pub const TICKS_PER_SECOND: i64 = 10_000_000;

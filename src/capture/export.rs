@@ -14,6 +14,7 @@ use anyhow::{Context, Result, bail};
 use super::Session;
 use super::nal::{parameter_sets, to_length_prefixed};
 use super::store::{Packet, Segment, Snapshot, Track};
+use crate::audio::dsp::{Frame, Limiter};
 use crate::config::{CaptureConfig, ChannelId};
 use crate::library::LocalTime;
 use crate::media::mp4::{self, Kind, MOVIE_TIMESCALE, NewTrack, Writer};
@@ -36,6 +37,7 @@ pub(super) fn save_clip(
     config: &CaptureConfig,
     pressed: i64,
 ) -> Result<Option<(PathBuf, Duration)>> {
+    system::step_aside();
     // Laisse à l'encodeur le temps de rendre les images de l'instant même de l'appui.
     std::thread::sleep(Duration::from_millis(150));
     let Some(snapshot) = session.store.snapshot()? else {
@@ -91,6 +93,7 @@ fn write_mp4(
             .map(|sound| {
                 let (sender, receiver) = mpsc::sync_channel(PACKETS_AHEAD);
                 scope.spawn(move || {
+                    system::step_aside();
                     if let Err(e) = sound.encode(length, &sender) {
                         // Si l'export a déjà échoué ailleurs, plus personne n'écoute.
                         let _ = sender.send(Err(e));
@@ -120,7 +123,7 @@ fn interleave(
     reader.read(&video[0], &mut data)?;
     let (sps, pps) = parameter_sets(&data)?;
     let format = &snapshot.format;
-    let mut writer = Writer::create(path)?;
+    let mut writer = Writer::create(path)?.discreetly();
     let picture_track = writer.add_track(NewTrack {
         kind: Kind::Video {
             width: format.width,
@@ -221,7 +224,7 @@ struct Sound {
 }
 
 impl Sound {
-    fn encode(mut self, length: i64, sender: &SyncSender<Result<Packets>>) -> Result<()> {
+    fn encode(self, length: i64, sender: &SyncSender<Result<Packets>>) -> Result<()> {
         let _codecs = MediaSession::start()?;
         let mut encoder = aac::Encoder::new()?;
         let start = Packets::Start {
@@ -234,21 +237,12 @@ impl Sound {
             return Ok(());
         }
         let mut reader = Reader::default();
-        let mut mix = vec![0i32; AUDIO_CHUNK * CHANNELS];
-        let mut chunk = vec![0i16; mix.len()];
+        let mut mix = Mix::new(self.takes);
+        let mut chunk = vec![0i16; AUDIO_CHUNK * CHANNELS];
         let total = length * i64::from(SAMPLE_RATE) / TICKS_PER_SECOND;
         let mut done = 0;
         while done < total {
-            mix.fill(0);
-            for take in &mut self.takes {
-                take.fill(&mut chunk, &mut |entry, out| reader.read(entry, out))?;
-                for (sum, &sample) in mix.iter_mut().zip(&chunk) {
-                    *sum += i32::from(sample);
-                }
-            }
-            for (sample, &sum) in chunk.iter_mut().zip(&mix) {
-                *sample = sum.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
-            }
+            mix.fill(&mut chunk, &mut |entry, out| reader.read(entry, out))?;
             let mut packets = Vec::new();
             encoder.push(&chunk, &mut |p| packets.push(p.to_vec()))?;
             if sender.send(Ok(Packets::Data(packets))).is_err() {
@@ -260,6 +254,64 @@ impl Sound {
         encoder.finish(&mut |p| packets.push(p.to_vec()))?;
         let _ = sender.send(Ok(Packets::Data(packets)));
         let _ = sender.send(Ok(Packets::End));
+        Ok(())
+    }
+}
+
+/// Additionne des prises. Leur somme dépasse vite le maximum, un jeu et une voix forte suffisent :
+/// coupée net, elle craquerait.
+struct Mix {
+    takes: Vec<PcmTrack>,
+    /// Inutile à une prise seule, recopiée telle quelle.
+    limiter: Option<Limiter>,
+    /// Trames à jeter pour rattraper le retard du limiteur.
+    ahead: usize,
+    sum: Vec<Frame>,
+}
+
+impl Mix {
+    fn new(takes: Vec<PcmTrack>) -> Self {
+        let limiter = (takes.len() > 1).then(|| Limiter::new(f64::from(SAMPLE_RATE)));
+        Self {
+            ahead: if limiter.is_some() {
+                Limiter::LATENCY
+            } else {
+                0
+            },
+            takes,
+            limiter,
+            sum: Vec::new(),
+        }
+    }
+
+    fn fill(
+        &mut self,
+        out: &mut [i16],
+        read: &mut dyn FnMut(&Entry, &mut Vec<u8>) -> Result<()>,
+    ) -> Result<()> {
+        let Some(limiter) = &mut self.limiter else {
+            return match self.takes.first_mut() {
+                Some(only) => only.fill(out, read),
+                None => {
+                    out.fill(0);
+                    Ok(())
+                }
+            };
+        };
+        let skipped = std::mem::take(&mut self.ahead);
+        self.sum.clear();
+        self.sum.resize(out.len() / CHANNELS + skipped, [0.0; 2]);
+        let mut heard = vec![0i16; self.sum.len() * CHANNELS];
+        for take in &mut self.takes {
+            take.fill(&mut heard, read)?;
+            for (sum, sample) in self.sum.as_flattened_mut().iter_mut().zip(&heard) {
+                *sum += f32::from(*sample) / 32768.0;
+            }
+        }
+        limiter.run(&mut self.sum);
+        for (sample, sum) in out.iter_mut().zip(self.sum[skipped..].as_flattened()) {
+            *sample = (sum * 32767.0).round() as i16;
+        }
         Ok(())
     }
 }
@@ -384,6 +436,49 @@ struct PcmTrack {
     gap: i64,
     synced: bool,
     bytes: Vec<u8>,
+    joint: Joint,
+}
+
+/// Adoucit les coupures : passer d'un coup d'une valeur à une autre s'entend comme un claquement.
+#[derive(Default)]
+struct Joint {
+    /// Dernière trame produite.
+    last: [i16; CHANNELS],
+    /// Saut à résorber, et trames déjà passées depuis.
+    jump: [i32; CHANNELS],
+    done: i32,
+}
+
+impl Joint {
+    /// 3 ms : trop bref pour s'entendre.
+    const LENGTH: i32 = SAMPLE_RATE as i32 * 3 / 1000;
+
+    /// Le son reprend à `next`, sans suivre ce qui précède.
+    fn cut(&mut self, next: [i16; CHANNELS]) {
+        self.jump = std::array::from_fn(|c| i32::from(self.last[c]) - i32::from(next[c]));
+        self.done = 0;
+    }
+
+    fn smooth(&mut self, out: &mut [i16]) {
+        let (frames, _) = out.as_chunks_mut::<CHANNELS>();
+        if self.jump != [0; CHANNELS] {
+            for frame in frames.iter_mut() {
+                let left = Self::LENGTH - self.done;
+                if left <= 0 {
+                    self.jump = [0; CHANNELS];
+                    break;
+                }
+                for (sample, jump) in frame.iter_mut().zip(self.jump) {
+                    let bent = i32::from(*sample) + jump * left / Self::LENGTH;
+                    *sample = bent.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+                }
+                self.done += 1;
+            }
+        }
+        if let Some(last) = frames.last() {
+            self.last = *last;
+        }
+    }
 }
 
 impl PcmTrack {
@@ -397,6 +492,7 @@ impl PcmTrack {
             gap: 0,
             synced: false,
             bytes: Vec::new(),
+            joint: Joint::default(),
         }
     }
 
@@ -411,19 +507,30 @@ impl PcmTrack {
             let room = out.len() - written;
             if self.gap > 0 {
                 let frames = (self.gap as usize).min(room / channels);
-                out[written..written + frames * channels].fill(0);
+                let silence = &mut out[written..written + frames * channels];
+                silence.fill(0);
+                self.joint.smooth(silence);
                 self.gap -= frames as i64;
                 self.position += frames as i64;
                 written += frames * channels;
+                if self.gap == 0 {
+                    self.joint.cut(self.upcoming());
+                }
             } else if self.pending_at < self.pending.len() {
                 let count = (self.pending.len() - self.pending_at).min(room);
                 out[written..written + count]
                     .copy_from_slice(&self.pending[self.pending_at..self.pending_at + count]);
+                self.joint.smooth(&mut out[written..written + count]);
                 self.pending_at += count;
                 self.position += (count / channels) as i64;
                 written += count;
             } else if !self.load_next(read)? {
+                if self.synced {
+                    self.synced = false;
+                    self.joint.cut([0; CHANNELS]);
+                }
                 out[written..].fill(0);
+                self.joint.smooth(&mut out[written..]);
                 self.position += (room / channels) as i64;
                 written = out.len();
             }
@@ -447,6 +554,7 @@ impl PcmTrack {
                 continue;
             }
             self.gap = if drift > tolerance { drift } else { 0 };
+            let follows = self.synced && self.gap == 0 && late == 0;
             self.synced = true;
             read(&entry, &mut self.bytes)?;
             self.pending.clear();
@@ -458,9 +566,20 @@ impl PcmTrack {
                     .map(|b| i16::from_le_bytes([b[0], b[1]])),
             );
             self.pending_at = late as usize * CHANNELS;
+            if self.gap > 0 {
+                self.joint.cut([0; CHANNELS]);
+            } else if !follows {
+                self.joint.cut(self.upcoming());
+            }
             return Ok(true);
         }
         Ok(false)
+    }
+
+    /// Première trame de ce qui reste à jouer.
+    fn upcoming(&self) -> [i16; CHANNELS] {
+        let left = self.pending.get(self.pending_at..).unwrap_or_default();
+        left.first_chunk().copied().unwrap_or_default()
     }
 }
 
@@ -499,7 +618,7 @@ mod tests {
     use std::collections::HashMap;
 
     use super::*;
-    use crate::capture::store::VideoFormat;
+    use crate::capture::store::{Store, VideoFormat};
 
     /// Construit des paquets de 480 trames dont chaque échantillon vaut le numéro du paquet.
     fn track(starts_ms: &[i64]) -> (PcmTrack, HashMap<i64, i16>) {
@@ -527,7 +646,28 @@ mod tests {
         (PcmTrack::new(entries, 0), values)
     }
 
-    /// Valeur de chaque tranche de 10 ms produite.
+    /// Un son continu fort, coupé net au milieu, ne doit claquer ni à la coupure ni à la reprise.
+    #[test]
+    fn a_cut_does_not_pop() {
+        let (mut track, _) = track(&[0, 10, 100, 110]);
+        let mut out = vec![0i16; 15 * 960];
+        track
+            .fill(&mut out, &mut |_, bytes| {
+                bytes.clear();
+                bytes.extend(std::iter::repeat_n(12_000i16.to_le_bytes(), 960).flatten());
+                Ok(())
+            })
+            .expect("lecture simulée");
+        let left: Vec<i32> = out.iter().step_by(2).map(|s| i32::from(*s)).collect();
+        let steepest = left.windows(2).map(|w| (w[1] - w[0]).abs()).max();
+        assert!(steepest.expect("son") <= 100, "{steepest:?}");
+        // Seules les trois millisecondes de chaque raccord changent.
+        assert_eq!(left[480], 12_000);
+        assert_eq!(left[960 + 200], 0);
+        assert_eq!(left[4800 + 200], 12_000);
+    }
+
+    /// Valeur au milieu de chaque tranche de 10 ms produite.
     fn render(starts_ms: &[i64], slices: usize) -> Vec<i16> {
         let (mut track, values) = track(starts_ms);
         let mut out = vec![0i16; slices * 960];
@@ -540,7 +680,7 @@ mod tests {
                 Ok(())
             })
             .expect("lecture simulée");
-        out.chunks(960).map(|c| c[0]).collect()
+        out.chunks(960).map(|c| c[480]).collect()
     }
 
     #[test]
@@ -561,6 +701,36 @@ mod tests {
     #[test]
     fn small_jitter_does_not_cut_the_sound() {
         assert_eq!(render(&[0, 12, 18, 31], 4), [1, 2, 3, 4]);
+    }
+
+    /// Deux sons forts ensemble doivent baisser, pas saturer, et rester à leur place.
+    #[test]
+    fn a_loud_mix_does_not_crackle() {
+        let wave = |at: i64| (at as f64 * std::f64::consts::TAU * 220.0 / 48_000.0).sin();
+        let starts: Vec<i64> = (0..50).map(|i| i * 10).collect();
+        let takes = vec![track(&starts).0, track(&starts).0];
+        let mut mix = Mix::new(takes);
+        let mut out = vec![0i16; 48_000 / 2 * CHANNELS];
+        let (first, second) = out.split_at_mut(9600);
+        for part in [first, second] {
+            mix.fill(part, &mut |entry, bytes| {
+                bytes.clear();
+                let start = entry.packet.time * 48_000 / TICKS_PER_SECOND;
+                for at in start..start + 480 {
+                    let sample = ((wave(at) * 26_000.0) as i16).to_le_bytes();
+                    bytes.extend([sample, sample].as_flattened());
+                }
+                Ok(())
+            })
+            .expect("lecture simulée");
+        }
+        let left: Vec<f64> = out.iter().step_by(2).map(|s| f64::from(*s)).collect();
+        let peak = left.iter().fold(0.0f64, |a, b| a.max(b.abs()));
+        assert!((30_000.0..32_000.0).contains(&peak), "{peak}");
+        for (at, sample) in left.iter().enumerate().skip(4800).take(14_400) {
+            let error = (sample - wave(at as i64) * peak).abs();
+            assert!(error < 200.0, "trame {at} : {error}");
+        }
     }
 
     /// L'enregistrement du PC n'entend pas ce que Memento rejoue : le mixage doit l'ajouter.
@@ -669,6 +839,90 @@ mod tests {
         let path = export_fake("gros", 1000, 5 << 20, 0);
         let size = std::fs::metadata(&path).expect("clip").len();
         assert!(size > 1000 * (5 << 20), "{size}");
+    }
+
+    /// Écrit un gros clip pendant que l'image et le son continuent d'arriver.
+    #[test]
+    #[ignore = "écrit 4 Go sur le disque et dure une demi-minute"]
+    fn an_export_does_not_hold_up_the_recording() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::time::Instant;
+        const PICTURE: usize = 270_000;
+        let dir = std::env::var_os("MEMENTO_DATA_DIR")
+            .map_or_else(std::env::temp_dir, PathBuf::from)
+            .join(format!("memento-export-{}", std::process::id()));
+        let store = Store::create(&dir, Duration::from_secs(300)).expect("tampon");
+        store.set_format(VideoFormat {
+            width: 2560,
+            height: 1440,
+            fps: 60,
+            bitrate: 130_000_000,
+        });
+        let picture = fake_key_frame(PICTURE);
+        let step = TICKS_PER_SECOND / 60;
+        let push = |index: i64| {
+            let pushed = store.push(Track::Video, index * step, step, index % 120 == 0, &picture);
+            pushed.expect("image");
+        };
+        let ready = 18_000;
+        (0..ready).for_each(push);
+        let snapshot = store.snapshot().expect("tampon").expect("images");
+        // Le système finit d'écrire ce remplissage, bien plus rapide qu'une vraie partie.
+        std::thread::sleep(Duration::from_secs(12));
+
+        let over = AtomicBool::new(false);
+        let (images, sounds, took) = std::thread::scope(|scope| {
+            // Plus longue attente imposée à qui dépose un paquet à heure fixe.
+            let (over, store) = (&over, &store);
+            let worst = move |every: Duration, deposit: &dyn Fn(i64)| {
+                let start = Instant::now();
+                let mut worst = Duration::ZERO;
+                for turn in 0u32.. {
+                    if over.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    crate::capture::sleep_until(start + every * turn);
+                    let asked = Instant::now();
+                    deposit(i64::from(turn));
+                    worst = worst.max(asked.elapsed());
+                }
+                worst
+            };
+            let images =
+                scope.spawn(move || worst(Duration::from_secs(1) / 60, &|turn| push(ready + turn)));
+            let sounds = scope.spawn(move || {
+                worst(Duration::from_millis(10), &|turn| {
+                    let time = ready * step + turn * TICKS_PER_SECOND / 100;
+                    let pushed =
+                        store.push(Track::Mic, time, TICKS_PER_SECOND / 100, false, &[1; 1920]);
+                    pushed.expect("son");
+                })
+            });
+            println!("\nexport commence");
+            let begun = Instant::now();
+            write_mp4(&snapshot, &[], 0, ready * step, &dir.join("clip.mp4"))
+                .expect("export")
+                .expect("images");
+            let took = begun.elapsed();
+            println!("export finit");
+            over.store(true, Ordering::Relaxed);
+            (
+                images.join().expect("image"),
+                sounds.join().expect("son"),
+                took,
+            )
+        });
+        println!("clip écrit en {took:?} ; attente au pire : image {images:?}, son {sounds:?}");
+        drop((snapshot, store));
+        std::fs::remove_dir_all(&dir).expect("ménage");
+        assert!(
+            images < Duration::from_millis(20),
+            "image en attente : {images:?}"
+        );
+        assert!(
+            sounds < Duration::from_millis(20),
+            "son en attente : {sounds:?}"
+        );
     }
 
     #[test]

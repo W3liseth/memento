@@ -291,7 +291,7 @@ const LOOKAHEAD: usize = 96;
 
 /// Empêche toute saturation. Il voit les crêtes 2 ms avant de les laisser sortir et baisse le
 /// volume juste assez, sans déformer l'onde.
-struct Limiter {
+pub(crate) struct Limiter {
     release: f32,
     delay: VecDeque<Frame>,
     /// Minimum glissant de la réduction demandée : instant et valeur.
@@ -304,11 +304,13 @@ struct Limiter {
 
 impl Limiter {
     const CEILING: f32 = 0.97;
+    /// Retard du son qui en sort, en trames.
+    pub const LATENCY: usize = LOOKAHEAD - 1;
 
-    fn new(rate: f64) -> Self {
+    pub fn new(rate: f64) -> Self {
         Self {
             release: pace(0.09, rate),
-            delay: VecDeque::from(vec![[0.0; 2]; LOOKAHEAD - 1]),
+            delay: VecDeque::from(vec![[0.0; 2]; Self::LATENCY]),
             lowest: VecDeque::with_capacity(LOOKAHEAD + 1),
             recent: VecDeque::from(vec![1.0; LOOKAHEAD]),
             sum: LOOKAHEAD as f64,
@@ -317,7 +319,7 @@ impl Limiter {
         }
     }
 
-    fn run(&mut self, block: &mut [Frame]) {
+    pub fn run(&mut self, block: &mut [Frame]) {
         for frame in block {
             let peak = frame[0].abs().max(frame[1].abs());
             let wanted = if peak > Self::CEILING {

@@ -35,6 +35,7 @@ use crate::capture::sources::{self, Target};
 use crate::capture::store::VideoFormat;
 use crate::config::CaptureConfig;
 use crate::media::gpu::{create_device, nv12_desc};
+use crate::system::TICKS_PER_SECOND;
 
 /// Textures NV12 en rotation, et images que l'encodeur peut garder sans qu'on en réécrive une.
 const SURFACES: usize = 12;
@@ -144,7 +145,7 @@ impl Grabber {
         config: &CaptureConfig,
         _stopping: &dyn Fn() -> bool,
     ) -> Result<Option<Self>> {
-        Self::film(&studio.0, target, config.show_cursor).map(Some)
+        Self::film(&studio.0, target, config).map(Some)
     }
 
     /// Windows filme à la taille de la source : la carte graphique fera le reste.
@@ -152,7 +153,7 @@ impl Grabber {
         Ok(())
     }
 
-    fn film(device: &ID3D11Device, target: Target, cursor: bool) -> Result<Self> {
+    fn film(device: &ID3D11Device, target: Target, config: &CaptureConfig) -> Result<Self> {
         let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
             .context("capture d'écran non prise en charge par ce Windows")?;
         // SAFETY: un handle périmé rend une erreur.
@@ -171,10 +172,15 @@ impl Grabber {
             pool_size,
         )?;
         let session = pool.CreateCaptureSession(&item)?;
-        session.SetIsCursorCaptureEnabled(cursor)?;
+        session.SetIsCursorCaptureEnabled(config.show_cursor)?;
         // Absents des anciennes versions de Windows : cadre jaune, et limite à 60 i/s.
         let _ = session.SetIsBorderRequired(false);
-        let _ = session.SetMinUpdateInterval(TimeSpan { Duration: 10_000 });
+        // Sans limite, Windows copie toutes les images du jeu, même celles qui ne servent pas.
+        // Il attend l'image suivante une fois le délai passé : à 60 i/s, un écran de 144 Hz en
+        // donnerait 48 avec un délai d'une image entière.
+        let _ = session.SetMinUpdateInterval(TimeSpan {
+            Duration: TICKS_PER_SECOND / i64::from(config.fps) * 6 / 10,
+        });
         let closed = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&closed);
         item.Closed(&TypedEventHandler::new(move |_, _| {
@@ -524,7 +530,11 @@ mod tests {
             .expect("écran");
         let studio = Studio::open().expect("carte graphique");
         let target = Target::Monitor(monitor.handle);
-        let mut grabber = Grabber::film(&studio.0, target, false).expect("capture");
+        let config = CaptureConfig {
+            show_cursor: false,
+            ..CaptureConfig::default()
+        };
+        let mut grabber = Grabber::film(&studio.0, target, &config).expect("capture");
         let notice = || Notice {
             kind: Kind::Done,
             title: "Clip enregistré".into(),

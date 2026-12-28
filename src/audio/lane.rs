@@ -10,14 +10,11 @@ use anyhow::{Context, Result};
 use parking_lot::Mutex;
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance};
-use windows::Win32::System::Threading::{
-    AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW,
-};
-use windows::core::{HSTRING, w};
+use windows::core::HSTRING;
 
 use super::dsp::{self, Drift, Frame, Processor};
 use super::guard::MAKEUP;
-use super::tap::{Ready, process_loopback};
+use super::tap::{Backlog, Priority, Ready, process_loopback};
 use super::{Processed, Roster};
 use crate::config::ChannelId;
 use crate::effects::Effects;
@@ -79,8 +76,13 @@ impl Lane {
         let thread = std::thread::Builder::new()
             .name("effets".into())
             .spawn(move || {
-                let result = ComGuard::new(COINIT_MULTITHREADED)
-                    .and_then(|_com| play(&wanted, &inner, &roster));
+                let result = ComGuard::new(COINIT_MULTITHREADED).and_then(|_com| {
+                    while !inner.stop.load(Ordering::Relaxed) {
+                        play(&wanted, &inner, &roster)?;
+                        inner.ready.store(false, Ordering::Release);
+                    }
+                    Ok(())
+                });
                 inner.ready.store(false, Ordering::Release);
                 if let Err(e) = result {
                     *inner.failure.lock() = Some(format!("{e:#}"));
@@ -148,26 +150,7 @@ fn format() -> WAVEFORMATEX {
     }
 }
 
-/// Priorité que Windows réserve au son : un jeu gourmand ne fait pas craquer le canal.
-struct Priority(windows::Win32::Foundation::HANDLE);
-
-impl Priority {
-    fn raise() -> Option<Self> {
-        let mut index = 0;
-        // SAFETY: nom de tâche connu de Windows, index local.
-        unsafe { AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &mut index) }
-            .ok()
-            .map(Self)
-    }
-}
-
-impl Drop for Priority {
-    fn drop(&mut self) {
-        // SAFETY: rendu sur le thread qui l'a pris.
-        let _ = unsafe { AvRevertMmThreadCharacteristics(self.0) };
-    }
-}
-
+/// Rend `Ok` à l'arrêt demandé, ou quand le son a pris trop de retard : tout est alors à rouvrir.
 fn play(route: &Route, shared: &Shared, roster: &Roster) -> Result<()> {
     let _priority = Priority::raise();
     // SAFETY: séquence WASAPI documentée ; les tampons lus sont bornés par le nombre de trames
@@ -211,9 +194,11 @@ fn play(route: &Route, shared: &Shared, roster: &Roster) -> Result<()> {
         let mut processor = Processor::new();
         let mut gate = Gate::default();
         let mut block: Vec<Frame> = Vec::with_capacity(960);
-        while !shared.stop.load(Ordering::Relaxed) {
+        let mut backlog = Backlog::default();
+        let stopping = || shared.stop.load(Ordering::Relaxed);
+        while !stopping() {
             ready.wait(100);
-            while reader.GetNextPacketSize()? > 0 {
+            while !stopping() && reader.GetNextPacketSize()? > 0 {
                 let mut data = std::ptr::null_mut();
                 let (mut count, mut status, mut at) = (0, 0, 0);
                 reader.GetBuffer(&mut data, &mut count, &mut status, None, Some(&mut at))?;
@@ -225,6 +210,9 @@ fn play(route: &Route, shared: &Shared, roster: &Roster) -> Result<()> {
                     block.extend_from_slice(raw);
                 }
                 reader.ReleaseBuffer(count)?;
+                if backlog.is_hopeless(system::now_ticks(), at, count) {
+                    return Ok(());
+                }
                 if block.is_empty() {
                     continue;
                 }

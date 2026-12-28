@@ -31,7 +31,7 @@ use eframe::{egui_wgpu, wgpu};
 
 use crate::audio::{self, MixPlan, Mixer, Snapshot};
 use crate::capture::{self, Event, MonitorInfo, Replay, State, Status, WindowInfo};
-use crate::config::{Appearance, CaptureConfig, ChannelId, Config, Page};
+use crate::config::{Appearance, CaptureConfig, ChannelId, Config, Page, Source};
 use crate::hotkey::{Action, Bindings, HotkeyListener};
 use crate::library::{Clip, Library, Reply};
 use crate::tray::{self, Buffer, Request, Tray};
@@ -679,6 +679,10 @@ impl App {
         }
     }
 
+    fn is_game_running(&self) -> bool {
+        self.config.capture.source == Source::Auto && matches!(self.status.state, State::Running(_))
+    }
+
     /// Cadence d'affichage : fluide au premier plan, discrète pendant une partie.
     fn schedule_repaint(&self, ctx: &egui::Context) {
         let (focused, minimized) =
@@ -688,6 +692,8 @@ impl App {
             _ if self.hidden => Duration::from_secs(1),
             (true, _) => Duration::from_secs(1),
             (false, true) => Duration::from_millis(16),
+            // Un jeu a mieux à faire de la carte graphique que nos indicateurs.
+            (false, false) if self.is_game_running() => Duration::from_millis(200),
             (false, false) => Duration::from_millis(66),
         };
         ctx.request_repaint_after(delay);

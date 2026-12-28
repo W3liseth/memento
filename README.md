@@ -136,6 +136,8 @@ La qualité fixe le débit vidéo, donc la netteté et le poids. En 1440p à 60 
 
 Une annonce s'affiche par-dessus le jeu quand le tampon démarre et quand un clip est enregistré. Elle est exclue des captures d'écran de Windows, donc absente des vidéos. Elle ne peut pas s'afficher sur un jeu en plein écran exclusif : utiliser le mode fenêtré sans bordure.
 
+Le jeu passe avant : un clip s'écrit en laissant du temps au disque, et l'enregistrement continue pendant ce temps. Sur un SSD SATA, compter une demi-minute pour 5 minutes en 1440p, qualité élevée.
+
 ### Clips sous macOS
 
 - **Autorisations** : macOS demande d'autoriser l'enregistrement de l'écran au premier démarrage du tampon, puis le micro s'il est enregistré. Elles se changent dans Réglages Système > Confidentialité et sécurité. Rouvrir Memento après avoir accordé celle de l'écran. macOS peut redemander de temps en temps s'il faut continuer.
@@ -210,6 +212,8 @@ Memento se rouvre là où il était : même écran, même taille, agrandi ou non
 `MEMENTO_DATA_DIR` redirige le tout vers un dossier de test, et `MEMENTO_UPDATE_URL` la recherche des mises à jour vers un autre serveur.
 
 ## Code
+
+Les règles de travail (trois systèmes, performances, essais, publication) sont dans [CLAUDE.md](CLAUDE.md).
 
 Ce qui dépend du système est dans des fichiers `windows`, `macos`, `linux` et `unix` (macOS et Linux), choisis à la compilation.
 

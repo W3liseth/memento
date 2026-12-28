@@ -10,9 +10,15 @@ use windows::Win32::System::Com::BLOB;
 use windows::Win32::System::Com::StructuredStorage::{
     PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0,
 };
-use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+use windows::Win32::System::Threading::{
+    AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW, CreateEventW,
+    WaitForSingleObject,
+};
 use windows::Win32::System::Variant::VT_BLOB;
-use windows::core::{IUnknown, Interface, Ref, implement};
+use windows::core::{IUnknown, Interface, Ref, implement, w};
+
+use crate::media::SAMPLE_RATE;
+use crate::system::TICKS_PER_SECOND;
 
 /// Événement que WASAPI déclenche à chaque paquet.
 pub(crate) struct Ready(HANDLE);
@@ -37,6 +43,54 @@ impl Drop for Ready {
     fn drop(&mut self) {
         // SAFETY: handle créé par CreateEventW et fermé une seule fois.
         let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// Priorité que Windows réserve au son : un jeu gourmand ne le fait pas craquer.
+pub(crate) struct Priority(HANDLE);
+
+impl Priority {
+    pub fn raise() -> Option<Self> {
+        let mut index = 0;
+        // SAFETY: nom de tâche connu de Windows, index local.
+        unsafe { AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &mut index) }
+            .ok()
+            .map(Self)
+    }
+}
+
+impl Drop for Priority {
+    fn drop(&mut self) {
+        // SAFETY: rendu sur le thread qui l'a pris.
+        let _ = unsafe { AvRevertMmThreadCharacteristics(self.0) };
+    }
+}
+
+/// Repère un flux qui rattrape une longue pause.
+///
+/// Après une mise en veille, Windows livre tout le son du temps écoulé, heures comprises : chaque
+/// prise occupe alors un cœur du processeur. Mieux vaut l'abandonner et en ouvrir une neuve.
+#[derive(Default)]
+pub(crate) struct Backlog {
+    /// Début de la seconde en cours, et trames reçues depuis.
+    since: i64,
+    frames: i64,
+}
+
+impl Backlog {
+    /// Retard qu'un flux peut encore rattraper sans gêner personne.
+    const MOST: i64 = 5 * TICKS_PER_SECOND;
+
+    /// `captured_at` : instant annoncé par Windows, ou zéro.
+    pub fn is_hopeless(&mut self, now: i64, captured_at: u64, frames: u32) -> bool {
+        if now - self.since >= TICKS_PER_SECOND {
+            self.since = now;
+            self.frames = 0;
+        }
+        self.frames += i64::from(frames);
+        let received = self.frames * TICKS_PER_SECOND / i64::from(SAMPLE_RATE);
+        let late = i64::try_from(captured_at).is_ok_and(|at| at > 0 && now - at > Self::MOST);
+        late || received > Self::MOST
     }
 }
 
@@ -99,5 +153,37 @@ pub(crate) fn process_loopback(pid: u32, mode: PROCESS_LOOPBACK_MODE) -> Result<
         operation.GetActivateResult(&mut result, &mut client)?;
         result.ok()?;
         Ok(client.context("capture audio non activée")?.cast()?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MS: i64 = TICKS_PER_SECOND / 1000;
+
+    #[test]
+    fn a_short_hiccup_is_caught_up() {
+        let mut backlog = Backlog::default();
+        let now = 3_600_000 * MS;
+        // Deux secondes livrées d'un coup, puis le cours normal.
+        for packet in 0..200 {
+            let at = now - 2000 * MS + packet * 10 * MS;
+            assert!(!backlog.is_hopeless(now, at as u64, 480));
+        }
+        for packet in 1..500 {
+            let now = now + packet * 10 * MS;
+            assert!(!backlog.is_hopeless(now, (now - 10 * MS) as u64, 480));
+        }
+    }
+
+    #[test]
+    fn the_sound_of_a_night_is_dropped() {
+        let now = 9 * 3_600_000 * MS;
+        assert!(Backlog::default().is_hopeless(now, (now - 6000 * MS) as u64, 480));
+        // Même si Windows date mal ce qu'il rattrape.
+        let mut backlog = Backlog::default();
+        let flood = (0..600).any(|_| backlog.is_hopeless(now, 0, 480));
+        assert!(flood);
     }
 }

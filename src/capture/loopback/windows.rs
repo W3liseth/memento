@@ -7,7 +7,7 @@ use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance};
 
 use super::{AudioInput, Studio, Take, is_silent};
-use crate::audio::tap::{Ready, process_loopback};
+use crate::audio::tap::{Backlog, Priority, Ready, process_loopback};
 use crate::capture::Session;
 use crate::media::{CHANNELS, FRAME_BYTES, SAMPLE_RATE};
 use crate::system::{self, ComGuard, TICKS_PER_SECOND};
@@ -16,8 +16,10 @@ pub(super) fn prepare() -> Result<ComGuard> {
     ComGuard::new(COINIT_MULTITHREADED)
 }
 
-/// Rend `Ok` à l'arrêt demandé ou quand le micro par défaut change.
+/// Rend `Ok` à l'arrêt demandé, quand le micro par défaut change ou quand le flux a pris trop de
+/// retard pour être repris.
 pub(super) fn capture(session: &Session, take: &Take) -> Result<()> {
+    let _priority = Priority::raise();
     let format = WAVEFORMATEX {
         wFormatTag: WAVE_FORMAT_PCM as u16,
         nChannels: CHANNELS as u16,
@@ -71,10 +73,11 @@ pub(super) fn capture(session: &Session, take: &Take) -> Result<()> {
         take.report(session, None);
 
         let mut studio = Studio::default();
+        let mut backlog = Backlog::default();
         let mut next_check = Instant::now() + Duration::from_secs(2);
-        while !take.is_stopping(session) {
+        'listen: while !take.is_stopping(session) {
             ready.wait(200);
-            while reader.GetNextPacketSize()? > 0 {
+            while !take.is_stopping(session) && reader.GetNextPacketSize()? > 0 {
                 let mut data = std::ptr::null_mut();
                 let mut frames = 0;
                 let mut status = 0;
@@ -86,6 +89,10 @@ pub(super) fn capture(session: &Session, take: &Take) -> Result<()> {
                     None,
                     Some(&mut captured_at),
                 )?;
+                if backlog.is_hopeless(system::now_ticks(), captured_at, frames) {
+                    reader.ReleaseBuffer(frames)?;
+                    break 'listen;
+                }
                 let duration = i64::from(frames) * TICKS_PER_SECOND / i64::from(SAMPLE_RATE);
                 let unreliable = status & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 != 0;
                 let time = match i64::try_from(captured_at) {

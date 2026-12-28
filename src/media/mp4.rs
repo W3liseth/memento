@@ -3,7 +3,7 @@
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail, ensure};
 
@@ -402,12 +402,25 @@ struct Written {
     chunks: Vec<(u64, u32)>,
 }
 
+/// Laisse le disque aux autres un tiers du temps, quelle que soit sa vitesse.
+struct Pace {
+    unsaved: usize,
+    since: Instant,
+}
+
+impl Pace {
+    /// Octets écrits entre deux pauses.
+    const STEP: usize = 64 << 20;
+    const LONGEST: Duration = Duration::from_millis(500);
+}
+
 pub(crate) struct Writer {
     file: BufWriter<File>,
     position: u64,
     data_start: u64,
     tracks: Vec<Written>,
     last_track: Option<usize>,
+    pace: Option<Pace>,
 }
 
 impl Writer {
@@ -427,7 +440,35 @@ impl Writer {
             data_start,
             tracks: Vec::new(),
             last_track: None,
+            pace: None,
         })
+    }
+
+    /// Écrit sans gêner un jeu en cours. Le système garde sinon des gigaoctets à écrire, puis
+    /// fait attendre tous les programmes le temps de s'en défaire.
+    pub fn discreetly(mut self) -> Self {
+        self.pace = Some(Pace {
+            unsaved: 0,
+            since: Instant::now(),
+        });
+        self
+    }
+
+    fn rest(&mut self, written: usize) -> Result<()> {
+        let Some(pace) = &mut self.pace else {
+            return Ok(());
+        };
+        pace.unsaved += written;
+        if pace.unsaved >= Pace::STEP {
+            self.file.flush()?;
+            self.file.get_ref().sync_data()?;
+            std::thread::sleep((pace.since.elapsed() / 2).min(Pace::LONGEST));
+            *pace = Pace {
+                unsaved: 0,
+                since: Instant::now(),
+            };
+        }
+        Ok(())
     }
 
     pub fn add_track(&mut self, track: NewTrack) -> usize {
@@ -468,7 +509,8 @@ impl Writer {
             .write_all(data)
             .context("écriture du clip (disque plein ?)")?;
         self.position += data.len() as u64;
-        Ok(())
+        self.rest(data.len())
+            .context("écriture du clip (disque plein ?)")
     }
 
     /// `duration` : durée du film, en unités de [`MOVIE_TIMESCALE`].
@@ -702,6 +744,33 @@ mod tests {
 
     const SPS: &[u8] = &[0x67, 0x64, 0x00, 0x33, 0xac];
     const PPS: &[u8] = &[0x68, 0xee, 0x3c, 0xb0];
+
+    #[test]
+    fn a_file_written_discreetly_is_the_same() {
+        let write = |name: &str, discreetly: bool| {
+            let name = format!("memento-rythme-{name}-{}.mp4", std::process::id());
+            let path = std::env::temp_dir().join(name);
+            let mut writer = Writer::create(&path).expect("création");
+            if discreetly {
+                writer = writer.discreetly();
+            }
+            // Assez pour une pause au milieu.
+            for piece in 0..5u8 {
+                let data = vec![piece; Pace::STEP / 4];
+                writer.file.write_all(&data).expect("écriture");
+                writer.rest(data.len()).expect("pause");
+            }
+            writer.finish(0).expect("fin");
+            let written = std::fs::read(&path).expect("lecture");
+            std::fs::remove_file(&path).expect("ménage");
+            written
+        };
+        let (quick, discreet) = (write("vite", false), write("doux", true));
+        assert!(quick.len() > Pace::STEP);
+        // L'en-tête final porte l'heure : seules les données comptent.
+        assert!(quick[..Pace::STEP] == discreet[..Pace::STEP]);
+        assert_eq!(quick.len(), discreet.len());
+    }
 
     #[test]
     fn a_written_file_reads_back_identically() {
