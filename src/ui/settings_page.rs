@@ -57,7 +57,7 @@ impl App {
             return;
         }
         let example = if cfg!(target_os = "macos") {
-            "Chaque canal est une sortie, « Memento Game » par exemple. Une application qui la choisit est rangée dans ce canal. Ces sorties disparaissent quand Memento se ferme."
+            "Chaque canal est une sortie, « Memento Game » par exemple. Une application qui la choisit est rangée dans ce canal, sauf si une autre y joue déjà : la ranger alors dans Mixage. Ces sorties disparaissent quand Memento se ferme."
         } else {
             "Chaque canal est une sortie, « Memento Game » par exemple. Une application qui la choisit est rangée dans ce canal, avec un léger retard du son. « Memento Micro » est le micro traité. Ces périphériques disparaissent quand Memento se ferme."
         };

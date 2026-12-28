@@ -94,13 +94,15 @@ pub(super) fn run(plan: MixPlan, commands: &Receiver<Command>, shared: &Shared) 
 struct Player {
     identity: Identity,
     playing: bool,
+    /// Depuis quand il joue.
+    since: Option<Instant>,
     /// Dernier instant où il jouait.
     played: Option<Instant>,
     /// Dernier instant où son canal changeait quelque chose à son son.
     changed: Option<Instant>,
     /// Sortie que l'application utilise d'elle-même.
     output: Option<String>,
-    /// Canal dont elle utilise la sortie, au dernier relevé.
+    /// Canal dont elle utilise la sortie, pour ce que Memento a pu en voir.
     placed: Option<ChannelId>,
 }
 
@@ -283,6 +285,7 @@ impl Worker {
                 let player = Player {
                     identity,
                     playing: false,
+                    since: None,
                     played: None,
                     changed: None,
                     output: None,
@@ -292,19 +295,12 @@ impl Worker {
             }
             // Aucune tant que l'application ne joue pas : elle prendra celle par défaut.
             let used = apps::outputs(process);
-            let mut outlets = self.outlets.iter();
-            let outlet = outlets.find(|(_, outlet)| used.contains(&outlet.object));
-            let (channel, through) = outlet.map(|(id, o)| (*id, o.output.clone())).unzip();
-            let direct = self.outputs.iter().find(|(_, o)| used.contains(o));
-            let output = through.or_else(|| direct.map(|(device, _)| device.id.clone()));
-            let is_known = output.is_some();
+            let used = self.outputs.iter().find(|(_, o)| used.contains(o));
             if let Some(player) = self.players.get_mut(&process) {
-                player.output = output;
-            }
-            if is_known {
-                self.find_placed(process, channel, usual);
+                player.output = used.map(|(device, _)| device.id.clone());
             }
         }
+        self.find_takers(usual);
         Ok(())
     }
 
@@ -314,6 +310,62 @@ impl Worker {
         let mut outlets = self.outlets.iter();
         let (channel, _) = outlets.find(|(_, outlet)| outlet.object == object)?;
         Some(*channel)
+    }
+
+    /// Cherche les applications qui jouent dans la sortie d'un canal : voir `outlets::taker`.
+    fn find_takers(&mut self, usual: Option<ChannelId>) {
+        self.outlets.values_mut().for_each(Outlet::look);
+        let settled = |at: Option<Instant>| at.is_some_and(|at| at.elapsed() > outlets::SETTLING);
+        let mut placed = Vec::new();
+        for (process, player) in &mut self.players {
+            let is_open = |id: &ChannelId| self.outlets.get(id).is_some_and(|o| o.opened.is_some());
+            player.placed = player.placed.filter(|id| player.playing && is_open(id));
+            let channel = self.plan.apps.get(&player.identity.key);
+            let channel = channel.or(self.discovered.get(&player.identity.key));
+            let Some(rule) = channel.filter(|_| settled(player.since)) else {
+                continue;
+            };
+            let mut outlets = self.outlets.keys();
+            let last = outlets.find(|id| rule.routed == Some(outlets::identifier(**id)));
+            if last.is_some_and(|id| !is_open(id)) {
+                // Elle joue, mais plus là où on l'avait vue.
+                placed.push((*process, None));
+            }
+            // Ce qui n'a pas encore de canal prend celui de la sortie par défaut.
+            let follows = usual.filter(|id| player.placed.is_none() && is_open(id));
+            if rule.channel.is_none()
+                && follows
+                    .and_then(|id| self.outlets.get(&id))
+                    .is_some_and(|o| player.output.as_ref() == Some(&o.output))
+            {
+                placed.push((*process, follows));
+            }
+        }
+        for (id, outlet) in &mut self.outlets {
+            let Some(opened) = outlet.opened.filter(|_| !outlet.judged) else {
+                continue;
+            };
+            if !settled(Some(opened)) {
+                continue;
+            }
+            outlet.judged = true;
+            let near = self.players.iter().filter(|(_, player)| {
+                player.placed.is_none() && player.output.as_ref() == Some(&outlet.output)
+            });
+            let near: Vec<_> = near
+                .filter_map(|(process, player)| {
+                    Some(outlets::Candidate {
+                        process: *process,
+                        since: player.since?,
+                        is_system: player.identity.is_system(),
+                    })
+                })
+                .collect();
+            placed.extend(outlets::taker(opened, &near).map(|process| (process, Some(*id))));
+        }
+        for (process, now) in placed {
+            self.find_placed(process, now, usual);
+        }
     }
 
     /// Une application qui prend la sortie d'un canal, dans ses réglages ou par ceux de macOS,
@@ -353,13 +405,10 @@ impl Worker {
             .devices()
             .filter(|(id, _)| id.holds_apps())
             .collect();
-        let players = &self.players;
+        // Un canal renommé attend que plus personne ne joue par sa sortie.
         self.outlets.retain(|id, outlet| {
-            // Un canal renommé attend que plus personne ne joue par sa sortie.
-            let busy = players.values().any(|p| p.playing && p.placed == Some(*id));
-            wanted
-                .get(id)
-                .is_some_and(|name| *name == outlet.name || busy)
+            let name = wanted.get(id);
+            name.is_some_and(|name| *name == outlet.name || outlet.opened.is_some())
         });
         let default = self.output.as_ref().map(|(device, _)| device.id.clone());
         for (id, name) in wanted {
@@ -449,6 +498,7 @@ impl Worker {
                 continue;
             };
             player.playing = apps::plays(process);
+            player.since = player.playing.then(|| player.since.unwrap_or(now));
             if player.playing {
                 player.played = Some(now);
             }

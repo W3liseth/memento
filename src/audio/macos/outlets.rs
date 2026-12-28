@@ -6,6 +6,7 @@
 //! toujours, par `lane`.
 
 use std::ptr::NonNull;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use objc2::rc::Retained;
@@ -26,11 +27,42 @@ fn prefix() -> String {
     format!("{}.", system::instance_name().to_lowercase())
 }
 
+/// Le temps que toutes les applications qui démarrent soient vues.
+pub(super) const SETTLING: Duration = Duration::from_millis(400);
+/// Écart au plus entre l'ouverture d'une sortie et le départ de l'application qui la prend.
+const TOGETHER: Duration = Duration::from_millis(600);
+
+/// Une application qui joue vers la même vraie sortie qu'un canal.
+pub(super) struct Candidate {
+    pub process: Object,
+    pub since: Instant,
+    pub is_system: bool,
+}
+
+/// Qui vient de prendre une sortie ? macOS ne donne, pour chaque application, que la vraie
+/// sortie derrière la nôtre. Il dit en revanche quand la nôtre se met à servir : c'est alors
+/// l'application partie au même moment ou, si aucune ne part, la seule qui joue. Dans le doute,
+/// personne.
+pub(super) fn taker(opened: Instant, playing: &[Candidate]) -> Option<Object> {
+    let gap = |c: &Candidate| opened.max(c.since) - opened.min(c.since);
+    let starts = |c: &&Candidate| gap(c) < TOGETHER;
+    let some_start = playing.iter().any(|c| starts(&c));
+    let mut found = playing.iter().filter(|c| !some_start || starts(c));
+    match (found.next(), found.next()) {
+        (Some(only), None) if !only.is_system => Some(only.process),
+        _ => None,
+    }
+}
+
 pub(super) struct Outlet {
     pub object: Object,
     pub name: String,
     /// Vraie sortie où va le son.
     pub output: String,
+    /// Depuis quand une application y joue.
+    pub opened: Option<Instant>,
+    /// Cette application a déjà été cherchée.
+    pub judged: bool,
 }
 
 impl Outlet {
@@ -57,7 +89,18 @@ impl Outlet {
             object,
             name: name.to_owned(),
             output: output.to_owned(),
+            opened: None,
+            judged: false,
         })
+    }
+
+    pub fn look(&mut self) {
+        let running = kAudioDevicePropertyDeviceIsRunningSomewhere;
+        if !Property::new(self.object, running, GLOBAL).flag() {
+            (self.opened, self.judged) = (None, false);
+        } else if self.opened.is_none() {
+            self.opened = Some(Instant::now());
+        }
     }
 
     /// Envoie le son vers une autre vraie sortie, sans que les applications aient à rouvrir.
@@ -98,4 +141,28 @@ pub(super) fn clear() {
 fn destroy(object: Object) {
     // SAFETY: périphérique agrégé créé par Memento ; un numéro périmé est une erreur ordinaire.
     unsafe { AudioHardwareDestroyAggregateDevice(object) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_channel_is_given_only_to_the_application_that_took_it() {
+        let opened = Instant::now();
+        let candidate = |process, before, is_system| Candidate {
+            process,
+            since: opened - Duration::from_millis(before),
+            is_system,
+        };
+        let old = || candidate(1, 60_000, false);
+        assert_eq!(taker(opened, &[]), None);
+        assert_eq!(taker(opened, &[old()]), Some(1), "elle change de sortie");
+        assert_eq!(taker(opened, &[old(), candidate(2, 200, false)]), Some(2));
+        assert_eq!(taker(opened, &[old(), candidate(2, 9_000, false)]), None);
+        let both = [candidate(1, 100, false), candidate(2, 200, false)];
+        assert_eq!(taker(opened, &both), None, "deux à la fois");
+        let bell = [old(), candidate(2, 100, true)];
+        assert_eq!(taker(opened, &bell), None, "un son du système");
+    }
 }

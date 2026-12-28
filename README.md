@@ -117,6 +117,7 @@ macOS n'a pas de volume par application. Memento capte donc le son de l'applicat
 - Il faut lancer `Memento.app`. Démarré depuis un terminal, le programme dépend de l'autorisation du terminal.
 - Avant macOS 14.2, seuls le volume général, le micro et le choix de la sortie fonctionnent.
 - Les sorties « Memento Game »… sont des périphériques agrégés, visibles aussi dans Configuration audio et MIDI. Une sortie à plusieurs appareils ne peut pas en faire partie : Memento le signale.
+- macOS ne dit pas quelle application joue dans la sortie d'un canal. Memento la reconnaît au moment où elle s'y met. Si une autre s'en sert déjà, ou si plusieurs démarrent ensemble, elle s'entend normalement mais reste à ranger à la main.
 - macOS ne laisse pas une application créer un micro sans pilote. Le micro traité passe par un câble virtuel comme [BlackHole](https://existential.audio/blackhole/), ou s'entend avec « S'écouter ». Le niveau du micro ne s'affiche que dans ces deux cas : le lire demande de l'ouvrir.
 - Une sortie sans réglage de volume, comme beaucoup d'écrans, ne peut pas être réglée par Master.
 - Si Memento s'arrête, même brutalement, macOS rend leur son aux applications.
