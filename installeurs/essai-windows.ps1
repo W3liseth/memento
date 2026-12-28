@@ -22,7 +22,11 @@ Test-That (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Memento
 
 # Le pilote que Memento installe, et lui seul.
 function Get-Driver { Get-PnpDevice -Class MEDIA -FriendlyName Memento -PresentOnly -ErrorAction SilentlyContinue }
-function Get-Channels { @(Get-PnpDevice -Class AudioEndpoint -PresentOnly | Where-Object FriendlyName -Like 'Memento *').FriendlyName }
+function Get-Channels {
+    # Sans aucun périphérique, la liste est une erreur.
+    Get-PnpDevice -Class AudioEndpoint -PresentOnly -ErrorAction SilentlyContinue |
+        Where-Object FriendlyName -Like 'Memento *' | ForEach-Object FriendlyName
+}
 Test-That ((Get-Driver).Status -eq 'OK') 'pilote audio installé'
 
 New-Item -ItemType Directory -Force target\essai | Out-Null
