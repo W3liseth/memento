@@ -38,8 +38,15 @@ start_server() {
     done
     pactl load-module module-remap-source master=salle.monitor source_name=vrai_micro source_properties=device.description=Micro
     sleep 1
-    # L'ancien PipeWire se trompe de source.
-    pactl move-source-output "$(pactl list short source-outputs | head -1 | cut -f1)" salle.monitor || true
+    # L'ancien PipeWire se trompe de source, ou n'en prend aucune : le faux micro resterait muet.
+    room=$(pactl list short sources | awk '$2 == "salle.monitor" { print $1 }')
+    for _ in $(seq 50); do
+        read -r stream source _ <<< "$(pactl list short source-outputs | head -1)"
+        if [ "$source" = "$room" ]; then break; fi
+        pactl move-source-output "$stream" salle.monitor || true
+        sleep 0.2
+    done
+    test "$source" = "$room"
     pactl set-default-sink casque
     pactl set-default-source vrai_micro
     pactl info
