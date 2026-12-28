@@ -3,7 +3,7 @@
 use std::ffi::c_void;
 use std::ptr::{self, NonNull};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{Result, ensure};
 use objc2_audio_toolbox::*;
@@ -17,8 +17,6 @@ use crate::system::TICKS_PER_SECOND;
 const BLOCK: usize = 480;
 /// Blocs en attente : assez pour ne jamais manquer, assez peu pour s'arrêter vite.
 const BLOCKS: usize = 8;
-/// Un Mac surchargé refuse parfois un départ, et l'accepte un instant plus tard.
-const PATIENCE: Duration = Duration::from_secs(3);
 
 /// Joue ce que `fill` écrit, voies entrelacées. `follow` reçoit la durée réellement sortie, en
 /// unités de 100 ns, et rend `false` pour arrêter. `is_wanted` est relu juste avant le départ.
@@ -33,17 +31,10 @@ pub(in crate::media) fn play(
         fill(&mut block)?;
         queue.give(buffer, &block)?;
     }
-    let since = Instant::now();
-    loop {
-        if !is_wanted() {
-            return Ok(());
-        }
-        match queue.start() {
-            Ok(()) => break,
-            Err(e) if since.elapsed() > PATIENCE => return Err(e),
-            Err(_) => std::thread::sleep(Duration::from_millis(100)),
-        }
+    if !is_wanted() {
+        return Ok(());
     }
+    queue.start()?;
     while follow(queue.played()) {
         let first = queue.empty.recv_timeout(Duration::from_millis(20));
         for buffer in first.into_iter().chain(queue.empty.try_iter()) {
