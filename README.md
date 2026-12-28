@@ -123,7 +123,7 @@ Memento s'adresse au serveur de son du bureau : PipeWire avec `pipewire-pulse`, 
 
 Le tampon garde en permanence les dernières minutes, et le raccourci (Ctrl + F9 au départ) les enregistre en MP4. L'interrupteur en bas à gauche le met en pause jusqu'à la fermeture de Memento.
 
-Avec la source « Jeu au premier plan », choisie au départ, il attend qu'un jeu soit lancé, dit lequel il enregistre, et s'arrête 10 secondes après sa fermeture. Un jeu est reconnu s'il occupe tout l'écran, s'il est installé dans un dossier de jeux (Steam, Epic, GOG…) ou si son application est rangée dans le canal Game. Quitter le jeu des yeux n'arrête rien.
+Avec la source « Jeu au premier plan », choisie au départ, il attend qu'un jeu soit lancé, dit lequel il enregistre, et s'arrête 10 secondes après sa fermeture. Tant qu'il attend, rien n'est enregistré et l'interrupteur est seulement cerclé. Un jeu est reconnu s'il occupe tout l'écran, s'il est installé dans un dossier de jeux (Steam, Epic, GOG…) ou si son application est rangée dans le canal Game. Quitter le jeu des yeux n'arrête rien.
 
 Avec un écran ou une fenêtre, il démarre dès l'ouverture de Memento. Si la source est une fenêtre pas encore ouverte, il réessaie toutes les 5 secondes.
 
