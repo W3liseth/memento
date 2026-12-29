@@ -601,8 +601,32 @@ mod tests {
         set_default(&id);
         wait(5.0);
         let snapshot = mixer.snapshot();
-        assert_eq!(snapshot.master.device.map(|d| d.id), Some(id));
+        assert_eq!(snapshot.master.device.map(|d| d.id), Some(id.clone()));
         assert_eq!(snapshot.real.output, None);
+
+        // Proposé par Memento, « Memento Game » devient la sortie de Windows, et le redevient à
+        // l'ouverture suivante.
+        assert_eq!(snapshot.game_by_default, Some(false));
+        let game = id_of("Memento Game");
+        let check = |mixer: &Mixer| {
+            let snapshot = mixer.snapshot();
+            println!("Memento Game par défaut : {snapshot:?}");
+            assert_eq!(defaults(&all), [&game; 3].map(String::clone));
+            assert_eq!(snapshot.error, None);
+            assert_eq!(snapshot.game_by_default, Some(true));
+            assert_eq!(snapshot.master.device.map(|d| d.id), Some(id.clone()));
+            assert_eq!(snapshot.real.output, Some(id.clone()));
+            snapshot.real
+        };
+        mixer.put_game_by_default();
+        wait(2.0);
+        config.real_devices = check(&mixer);
+        drop(mixer);
+        wait(1.0);
+        let mixer = Mixer::spawn(MixPlan::from_config(&config)).expect("mixeur");
+        find(&all, eRender, "Memento Game");
+        wait(6.0);
+        check(&mixer);
         drop(mixer);
         wait(1.0);
         let left = list(&all, eRender, DEVICE_STATE_ACTIVE);

@@ -309,8 +309,8 @@ pub struct Config {
     pub output_hotkey: Option<Hotkey>,
     pub microphone: MicrophoneRoute,
     pub real_devices: RealDevices,
-    /// Ajoute les canaux aux périphériques de son du système.
-    pub system_channels: bool,
+    /// Propose « Memento Game » quand la sortie par défaut du système est une autre.
+    pub propose_game: bool,
     pub capture: CaptureConfig,
     pub favorites: BTreeSet<String>,
     pub clips_view: ClipsView,
@@ -345,7 +345,7 @@ impl Default for Config {
             output_hotkey: None,
             microphone: MicrophoneRoute::default(),
             real_devices: RealDevices::default(),
-            system_channels: true,
+            propose_game: true,
             capture: CaptureConfig::default(),
             favorites: BTreeSet::new(),
             clips_view: ClipsView::Grid,

@@ -364,8 +364,6 @@ impl Worker {
     fn handle(&mut self, command: Command) -> Result<()> {
         let result = match command {
             Command::Plan(plan) => {
-                // Les applications des sorties retirées sont à reprendre sans attendre.
-                self.changed |= plan.system_channels != self.plan.system_channels;
                 self.plan.renew(plan);
                 self.moves.replay(&mut self.plan);
                 Ok(())
@@ -416,6 +414,7 @@ impl Worker {
                     Ok(())
                 }
             },
+            Command::GameByDefault => self.put_game_by_default(),
             Command::Quit => Ok(()),
         };
         if let Some(refusal) = tolerate(result)? {
@@ -459,6 +458,17 @@ impl Worker {
             stream.info.sink_index = sink;
         }
         Ok(())
+    }
+
+    fn put_game_by_default(&mut self) -> Result<()> {
+        if !self.channels.contains_key(&ChannelId::GAME) {
+            self.complain("« Memento Game » n'est pas encore parmi les sorties".to_owned());
+            return Ok(());
+        }
+        self.plan.real.output.clone_from(&self.output);
+        let game = CString::new(name_of(ChannelId::GAME))?;
+        self.server.tell(protocol::Command::SetDefaultSink(game))?;
+        self.rescan()
     }
 
     fn set_default_input(&mut self, name: &str) -> Result<()> {
@@ -649,9 +659,7 @@ impl Worker {
             let sink = sink
                 .map(|s| lossy(&s.name))
                 .filter(|s| channel_of(s).is_some());
-            // Une sortie que l'utilisateur ne veut plus voir se vide, pour pouvoir être retirée.
-            let stays = |id: &ChannelId| rule.channel == Some(*id) && self.plan.system_channels;
-            let mut placed = stream.placed.filter(stays);
+            let mut placed = stream.placed.filter(|id| rule.channel == Some(*id));
             if let Some(name) = sink.filter(|name| stream.asked.as_ref() != Some(name))
                 && !stream.identity.is_system()
             {
@@ -1345,6 +1353,10 @@ impl Worker {
             apps,
             levels,
             real: self.plan.real.clone(),
+            game_by_default: self
+                .channels
+                .contains_key(&ChannelId::GAME)
+                .then(|| self.usual_channel() == Some(ChannelId::GAME)),
             error: error.map(|(_, message)| message.clone()),
         };
     }
@@ -1829,20 +1841,31 @@ pub(crate) mod tests {
         let (joined, left) = switch("casque");
         assert!(left < 0.001 && near(joined, 0.2), "son du canal déplacé");
 
-        config.system_channels = false;
-        mixer.apply(MixPlan::from_config(&config));
-        wait(1.5);
-        let mut left = shown();
-        println!("restent : {left:?}");
-        let sinks: SinkInfoList = Connection::open()
-            .expect("serveur")
-            .ask(protocol::Command::GetSinkInfoList)
-            .expect("sorties");
-        if sinks.iter().any(guard::is_flat) {
-            // Avec des volumes liés, les canaux qui viennent de servir gardent la leur.
-            left.retain(|name, _| name == OWN_MICROPHONE);
-        }
-        assert!(left.is_empty(), "réglage éteint");
-        assert!(near(headset.level(), 0.2), "réglage éteint, le son reste");
+        // Proposé par Memento, « Memento Game » devient la sortie du système, et le redevient à
+        // l'ouverture suivante.
+        assert_eq!(mixer.snapshot().game_by_default, Some(false));
+        mixer.put_game_by_default();
+        let mut check = |mixer: &Mixer| {
+            wait(2.0);
+            let info: ServerInfo = server
+                .ask(protocol::Command::GetServerInfo)
+                .expect("serveur");
+            let snapshot = mixer.snapshot();
+            println!("{} {:?} {snapshot:?}", headset.level(), info);
+            let default = info.default_sink_name.as_ref().map(lossy);
+            assert_eq!(default.as_deref(), Some("memento.1"));
+            assert_eq!(snapshot.error, None);
+            assert_eq!(snapshot.game_by_default, Some(true));
+            assert_eq!(snapshot.real.output.as_deref(), Some("casque"));
+            assert!(near(headset.level(), 0.2), "le son garde sa vraie sortie");
+            snapshot.real
+        };
+        config.real_devices = check(&mixer);
+        drop(mixer);
+        wait(1.0);
+        assert!(shown().is_empty(), "rien ne reste");
+        let mixer = Mixer::spawn(MixPlan::from_config(&config)).expect("mixeur");
+        wait(2.0);
+        check(&mixer);
     }
 }

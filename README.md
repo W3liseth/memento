@@ -4,7 +4,7 @@ Mixeur audio par canaux et replay vidéo instantané, en Rust avec egui.
 
 ## Installer
 
-Les installeurs sont sur la [page des versions](https://github.com/W3liseth/memento/releases/latest). Memento s'installe sans droits d'administrateur. Sous Windows, seul le pilote audio qui ajoute les [canaux aux périphériques de son](#canaux-dans-le-système) demande un accord ; le refuser n'empêche rien d'autre de marcher.
+Les installeurs sont sur la [page des versions](https://github.com/W3liseth/memento/releases/latest). Memento s'installe sans droits d'administrateur. Sous Windows, seul le pilote audio qui ajoute les [canaux aux périphériques de son](#canaux-dans-le-système) demande un accord ; le refuser n'empêche rien d'autre de marcher, et Memento le repropose à chaque ouverture.
 
 | Système | Fichier | Emplacement |
 | --- | --- | --- |
@@ -18,7 +18,7 @@ Pour désinstaller : les applications installées de Windows, la corbeille de ma
 
 ### Mises à jour
 
-Memento demande à GitHub s'il existe une nouvelle version, à l'ouverture puis toutes les 6 heures. Un bouton « Mise à jour » apparaît alors en bas du menu latéral : il montre les nouveautés, télécharge le programme, le vérifie, le remplace et rouvre Memento. Rien ne s'installe sans ce clic, et le tampon en cours est perdu au redémarrage. Si le pilote audio manque ou a changé, Windows demande l'accord d'un administrateur à la réouverture ; un refus n'est pas redemandé.
+Memento demande à GitHub s'il existe une nouvelle version, à l'ouverture puis toutes les 6 heures. Un bouton « Mise à jour » apparaît alors en bas du menu latéral : il montre les nouveautés, télécharge le programme, le vérifie, le remplace et rouvre Memento. Rien ne s'installe sans ce clic, et le tampon en cours est perdu au redémarrage. Si le pilote audio manque ou a changé, Windows demande l'accord d'un administrateur à la réouverture.
 
 La recherche automatique se coupe dans Réglages > Version. Les notes de toutes les versions s'y relisent.
 
@@ -85,9 +85,9 @@ Chaque canal, sauf Master, est aussi une sortie de l'ordinateur : « Memento Gam
 - **Une application qui joue dans l'une de ces sorties s'entend avec un léger retard sous Windows et Linux**, environ 50 ms, même sans effet : Memento reçoit le son puis le rejoue. Pour un jeu où le temps de réaction compte, laisser la sortie habituelle. Sous macOS, elle joue directement.
 - Une application qui a choisi elle-même « Memento Chat » dans ses réglages y joue tant qu'elle n'en change pas : la déplacer depuis Memento ne suffit pas toujours.
 - Prendre un canal comme sortie par défaut de l'ordinateur est possible : ce qui n'a pas encore de canal va dans celui-là. Changer de sortie dans Memento, dans Master ou avec le raccourci, laisse alors ce réglage tel quel : Memento envoie le son vers la sortie choisie, et s'en souvient à l'ouverture suivante. De même pour le micro avec « Memento Micro ».
-- Le réglage est dans Réglages > Canaux dans Windows (macOS, Linux).
+- Tant que « Memento Game » n'est pas la sortie par défaut, Memento propose de l'y mettre, en haut de la fenêtre. Le son garde sa vraie sortie. La croix remet la question à l'ouverture suivante, « Ne plus proposer » l'écarte pour de bon.
 
-Windows demande pour cela un pilote. Memento contient celui de [Synchronous Audio Router](https://github.com/eiz/SynchronousAudioRouter) (licence MIT), signé par Microsoft, sans le modifier. L'installeur le propose, ainsi que la première mise à jour vers une version qui le contient.
+Windows demande pour cela un pilote. Memento contient celui de [Synchronous Audio Router](https://github.com/eiz/SynchronousAudioRouter) (licence MIT), signé par Microsoft, sans le modifier. L'installeur le met en place, de même que la première mise à jour vers une version qui le contient. S'il manque encore, Memento propose de l'installer en haut de la fenêtre.
 
 ### Effets par canal
 
@@ -211,7 +211,7 @@ Memento se rouvre là où il était : même écran, même taille, agrandi ou non
 ## Limites
 
 - Les sorties des canaux sont en stéréo : il n'y a pas de son spatial 7.1.
-- Le pilote audio de Windows est récent et peu répandu. En cas de souci, le retirer en désinstallant Memento, ou couper son usage dans Réglages > Canaux dans Windows.
+- Le pilote audio de Windows est récent et peu répandu. En cas de souci, le retirer en désinstallant Memento.
 - Pour appliquer des effets, Memento rend l'application presque muette et rejoue son son lui-même. S'il s'arrête brutalement, un second processus `memento.exe` rend son volume à l'application. Après une coupure de courant, c'est l'ouverture suivante de Memento qui s'en charge.
 - Les effets ne touchent pas les sons système.
 - Le choix de sortie par application passe par une interface non documentée de Windows, celle qu'utilise le mélangeur de volume. Une mise à jour de Windows peut la casser ; l'application l'affiche alors.

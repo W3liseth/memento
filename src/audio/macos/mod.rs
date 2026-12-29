@@ -201,6 +201,7 @@ impl Worker {
             Command::DefaultOutput(id) => self.set_default(OUTPUT, &id),
             Command::DefaultInput(id) => self.set_default(INPUT, &id),
             Command::NextOutput => self.next_output(),
+            Command::GameByDefault => self.put_game_by_default(),
             Command::Quit => Ok(()),
         };
         if let Err(e) = result {
@@ -224,6 +225,14 @@ impl Worker {
         if scope == OUTPUT {
             self.plan.real.output = Some(id.to_owned());
         }
+        self.rescan()
+    }
+
+    fn put_game_by_default(&mut self) -> Result<()> {
+        let game = self.outlets.get(&ChannelId::GAME);
+        let game = game.context("« Memento Game » n'est pas encore dans macOS")?;
+        self.plan.real.output = self.output.as_ref().map(|(device, _)| device.id.clone());
+        hal::default_device(OUTPUT).set(game.object)?;
         self.rescan()
     }
 
@@ -727,6 +736,10 @@ impl Worker {
             apps,
             levels,
             real: self.plan.real.clone(),
+            game_by_default: self
+                .outlets
+                .contains_key(&ChannelId::GAME)
+                .then(|| self.usual_channel() == Some(ChannelId::GAME)),
             error,
         };
     }
@@ -972,6 +985,28 @@ pub(crate) mod tests {
         assert!((halved - 0.1).abs() < 0.01, "volume du canal");
         assert!((elsewhere - 0.2).abs() < 0.01, "rangée depuis Memento");
         assert!(mixer.take_moves().is_empty(), "rien ne la ramène");
+
+        // Proposé par Memento, « Memento Game » devient la sortie de macOS, et le redevient à
+        // l'ouverture suivante.
+        assert_eq!(mixer.snapshot().game_by_default, Some(false));
+        let check = |mixer: &Mixer| {
+            let snapshot = mixer.snapshot();
+            let default: Object = hal::default_device(OUTPUT).get().expect("sortie");
+            println!("Memento Game par défaut : {} {snapshot:?}", meter.level());
+            assert_eq!(shown().get("Memento Game"), Some(&default));
+            assert_eq!(snapshot.game_by_default, Some(true));
+            assert_eq!(snapshot.real.output, Some(real(false)));
+            assert!((meter.level() - 0.2).abs() < 0.01, "le son reste");
+            snapshot.real
+        };
+        mixer.put_game_by_default();
+        std::thread::sleep(Duration::from_secs(3));
+        config.real_devices = check(&mixer);
+        drop(mixer);
+        std::thread::sleep(Duration::from_secs(1));
+        let mixer = Mixer::spawn(MixPlan::from_config(&config)).expect("mixeur");
+        std::thread::sleep(Duration::from_secs(4));
+        check(&mixer);
         drop(mixer);
         std::thread::sleep(Duration::from_secs(1));
         assert!(

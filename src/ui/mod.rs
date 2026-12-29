@@ -6,6 +6,7 @@ mod editor;
 mod effects_page;
 mod mixer;
 mod outputs;
+mod proposals;
 mod settings_page;
 mod shortcuts;
 mod sidebar;
@@ -278,6 +279,7 @@ pub(crate) struct App {
 
     /// De quoi montrer les canaux dans le système, au dernier contrôle.
     driver: driver::State,
+    proposals: proposals::Proposals,
     /// Installation du pilote en cours.
     installing: Option<Receiver<anyhow::Result<bool>>>,
 
@@ -375,6 +377,7 @@ impl App {
             quitting: false,
             autostart: autostart::is_enabled(),
             driver: driver::state(),
+            proposals: proposals::Proposals::default(),
             installing: None,
             updater: Updater::new(waker()),
             updates_ui,
@@ -391,7 +394,6 @@ impl App {
         }
         // Le pilote fait partie de la mise à jour : c'est le moment de demander l'accord.
         if std::env::args().any(|a| a == update::RESTART_ARGUMENT)
-            && app.config.system_channels
             && app.driver == driver::State::Missing
         {
             app.install_driver(&cc.egui_ctx);
@@ -478,6 +480,7 @@ impl App {
         self.audio = self.mixer.snapshot();
         self.remember_apps();
         self.config.real_devices.clone_from(&self.audio.real);
+        self.proposals.follow(self.audio.game_by_default);
         self.follow_driver();
         self.smooth_meters(ctx.input(|i| i.stable_dt).min(0.1));
 
@@ -583,19 +586,16 @@ impl App {
         match result {
             Ok(false) => self.notify("Les canaux apparaissent dans Windows".to_owned(), None),
             Ok(true) => {
+                self.proposals.wait_for_restart();
                 self.notify("Redémarrer Windows pour y voir les canaux".to_owned(), None);
             }
-            Err(e) => {
-                // Un refus vaut pour les mises à jour suivantes : il ne se redemande pas.
-                self.config.system_channels = false;
-                self.notify_error(format!("Canaux absents de Windows : {e:#}"));
-            }
+            Err(e) => self.notify_error(format!("Canaux absents de Windows : {e:#}")),
         }
     }
 
     /// Les canaux font partie des périphériques du système.
     fn has_system_channels(&self) -> bool {
-        self.config.system_channels && self.driver == driver::State::Ready
+        self.driver == driver::State::Ready
     }
 
     /// Inscrit dans la configuration les applications rangées automatiquement.
@@ -938,6 +938,7 @@ impl App {
             }))
             .show(ui, |ui| {
                 self.audio_error(ui);
+                self.proposal(ui);
                 match self.page {
                     Page::Mixer => self.mixer_page(ui),
                     Page::Clips => self.clips_page(ui),

@@ -2,6 +2,11 @@
 
 Une section par version, la plus récente en premier. La CI publie la section qui porte le numéro de `Cargo.toml`, et l'application l'affiche.
 
+## 0.3.2
+
+- **« Memento Game » par défaut** : si ce n'est pas la sortie par défaut de l'ordinateur, Memento propose de la choisir, en un clic. Votre casque ou vos enceintes ne changent pas. La croix remet la question à l'ouverture suivante, « Ne plus proposer » l'écarte pour de bon.
+- **Les canaux font toujours partie des périphériques de l'ordinateur** : la section « Canaux » des réglages disparaît. Sous Windows, s'il manque le pilote audio, Memento propose de l'installer en haut de la fenêtre.
+
 ## 0.3.1
 
 - **Changer de sortie quand un canal est la sortie par défaut** : si « Memento Game », par exemple, est choisi dans les réglages de son de l'ordinateur, il le reste. Le raccourci et le menu de Master envoient le son vers l'appareil choisi depuis Memento, qui s'en souvient à l'ouverture suivante. De même pour le micro avec « Memento Micro ».

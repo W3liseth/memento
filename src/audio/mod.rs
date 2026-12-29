@@ -106,6 +106,8 @@ pub struct Snapshot {
     pub levels: BTreeMap<ChannelId, f32>,
     /// À retenir dans les réglages.
     pub real: RealDevices,
+    /// « Memento Game » est la sortie par défaut du système. `None` tant qu'il n'y est pas.
+    pub game_by_default: Option<bool>,
     pub error: Option<String>,
 }
 
@@ -191,8 +193,6 @@ pub struct MixPlan {
     pub microphone: MicrophoneRoute,
     /// Fait entendre le micro traité dans la sortie de Windows.
     pub monitor: bool,
-    /// Ajoute les canaux aux périphériques de son du système.
-    pub system_channels: bool,
     /// Lus au démarrage, puis tenus par le mixeur : voir `renew`.
     pub real: RealDevices,
 }
@@ -207,7 +207,6 @@ impl MixPlan {
             overlay: config.capture.overlay,
             microphone: config.microphone.clone(),
             monitor: false,
-            system_channels: config.system_channels,
             real: config.real_devices.clone(),
         }
     }
@@ -223,9 +222,7 @@ impl MixPlan {
     /// c'est la vraie sortie.
     fn devices(&self) -> impl Iterator<Item = (ChannelId, String)> {
         let shown = self.channels.iter().filter(|c| c.id != ChannelId::MASTER);
-        shown
-            .filter(|_| self.system_channels)
-            .map(|c| (c.id, format!("Memento {}", c.name)))
+        shown.map(|c| (c.id, format!("Memento {}", c.name)))
     }
 
     fn channel(&self, id: ChannelId) -> Option<&Channel> {
@@ -277,6 +274,7 @@ pub(crate) enum Command {
     DefaultOutput(String),
     DefaultInput(String),
     NextOutput,
+    GameByDefault,
     Quit,
 }
 
@@ -389,6 +387,11 @@ impl Mixer {
     /// vraie sortie derrière elle.
     pub fn set_default_output(&self, id: String) {
         self.send(Command::DefaultOutput(id));
+    }
+
+    /// Fait de « Memento Game » la sortie par défaut du système. Le son garde sa vraie sortie.
+    pub fn put_game_by_default(&self) {
+        self.send(Command::GameByDefault);
     }
 
     /// Change le micro, de la même façon.

@@ -3,14 +3,15 @@
 use std::path::PathBuf;
 
 use eframe::egui::{
-    self, Align, Align2, Frame, Layout, Margin, Modal, ProgressBar, Rect, RichText, Role,
-    ScrollArea, Sense, Stroke, Ui, ViewportCommand, WidgetInfo, pos2, vec2,
+    self, Align, Align2, Frame, Layout, Margin, Modal, Popup, PopupCloseBehavior, ProgressBar,
+    Rect, RichText, Role, ScrollArea, Sense, Stroke, Ui, ViewportCommand, WidgetInfo, pos2, vec2,
 };
 
 use super::App;
 use super::theme::{self, icons, icons_fill, *};
 use super::widgets::{self, button, format_bytes, hint, primary_button, switch, warning};
 use crate::config::Config;
+use crate::driver::{self, State};
 use crate::system;
 use crate::update::{self, Note, Stage, Status, VERSION};
 
@@ -233,6 +234,18 @@ impl App {
             ui,
             "À l'ouverture puis toutes les 6 heures, auprès de GitHub. Rien ne s'installe sans votre accord.",
         );
+        if let State::Unsupported(reason) = self.driver {
+            hint(ui, reason);
+        }
+        if cfg!(windows) {
+            let link = ui.link(RichText::new("Licence du pilote audio").color(muted()));
+            Popup::menu(&link)
+                .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| {
+                    ui.set_max_width(520.0);
+                    hint(ui, driver::LICENSE);
+                });
+        }
         if cfg!(not(windows)) {
             let missing = format!(
                 "La zone de notification et le démarrage avec la session n'existent pour l'instant que sous Windows. Sur {}, Memento enregistre tant que sa fenêtre est ouverte, même réduite.",

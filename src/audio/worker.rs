@@ -11,7 +11,7 @@ use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::S_OK;
 use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioMeterInformation};
 use windows::Win32::Media::Audio::{
-    AudioSessionStateActive, AudioSessionStateExpired, DEVICE_STATE_ACTIVE, EDataFlow,
+    AudioSessionStateActive, AudioSessionStateExpired, DEVICE_STATE_ACTIVE, EDataFlow, ERole,
     IAudioSessionControl2, IAudioSessionManager2, IChannelAudioVolume, IMMDevice,
     IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, eCapture, eCommunications,
     eConsole, eMultimedia, eRender,
@@ -248,6 +248,7 @@ impl Worker {
             Command::DefaultOutput(id) => self.choose(eRender, &id).and_then(|()| self.rescan()),
             Command::DefaultInput(id) => self.choose(eCapture, &id).and_then(|()| self.rescan()),
             Command::NextOutput => self.next_output(),
+            Command::GameByDefault => self.put_game_by_default(),
             Command::Quit => Ok(()),
         };
         if let Err(e) = result {
@@ -258,14 +259,9 @@ impl Worker {
     /// Change de sortie ou de micro. Un canal que l'utilisateur a pris comme périphérique par
     /// défaut de Windows le reste : seul change le vrai périphérique derrière lui.
     fn choose(&mut self, flow: EDataFlow, id: &str) -> Result<()> {
-        let is_channel = |role| {
-            // SAFETY: appel COM standard ; l'absence de périphérique est une erreur ordinaire.
-            let device = unsafe { self.enumerator.GetDefaultAudioEndpoint(flow, role) };
-            device.is_ok_and(|device| channel_of(&device).is_some())
-        };
-        if !is_channel(eConsole) {
+        if !self.is_channel(flow, eConsole) {
             for role in [eConsole, eMultimedia, eCommunications] {
-                if !is_channel(role) {
+                if !self.is_channel(flow, role) {
                     set_default_role(id, role)?;
                 }
             }
@@ -277,6 +273,30 @@ impl Worker {
         };
         *choice = Some(id.to_owned());
         Ok(())
+    }
+
+    /// Le périphérique par défaut de Windows, pour cet usage, est celui d'un canal.
+    fn is_channel(&self, flow: EDataFlow, role: ERole) -> bool {
+        // SAFETY: appel COM standard ; l'absence de périphérique est une erreur ordinaire.
+        let device = unsafe { self.enumerator.GetDefaultAudioEndpoint(flow, role) };
+        device.is_ok_and(|device| channel_of(&device).is_some())
+    }
+
+    /// Un autre canal choisi pour les appels, « Memento Chat » par exemple, le reste.
+    fn put_game_by_default(&mut self) -> Result<()> {
+        let game = self.own.endpoint(&identifier(ChannelId::GAME));
+        let game = game
+            .context("« Memento Game » n'est pas encore dans Windows")?
+            .to_owned();
+        if let Some(output) = &self.output {
+            self.plan.real.output = Some(output.device.id.clone());
+        }
+        for role in [eConsole, eMultimedia, eCommunications] {
+            if role != eCommunications || !self.is_channel(eRender, role) {
+                set_default_role(&game, role)?;
+            }
+        }
+        self.rescan()
     }
 
     /// Passe Master à la sortie suivante, et le dit par-dessus le jeu.
@@ -867,6 +887,10 @@ impl Worker {
             apps,
             levels,
             real: self.plan.real.clone(),
+            game_by_default: (!self.own.is_arranging())
+                .then(|| self.own.endpoint(&identifier(ChannelId::GAME)))
+                .flatten()
+                .map(|_| self.usual == Some(ChannelId::GAME)),
             error: self
                 .action_error
                 .as_ref()
