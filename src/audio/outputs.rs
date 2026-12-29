@@ -1,6 +1,7 @@
-//! Passage d'une sortie à la suivante, commun aux systèmes.
+//! Choix de la vraie sortie et passage à la suivante, communs aux systèmes.
 
 use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
 
 use super::Device;
 use crate::config::{Channel, ChannelId};
@@ -42,6 +43,37 @@ pub(super) fn next_output<'a>(
         .find(|o| !hidden.contains(&o.id) && Some(o.id.as_str()) != current)
 }
 
+/// Vrai périphérique à prendre quand celui par défaut du système est celui d'un canal : le choix
+/// fait dans Memento, sinon le dernier utilisé, sinon le premier venu.
+pub(super) fn behind<'a, T>(
+    real: &'a [T],
+    id: impl Fn(&T) -> &str,
+    chosen: Option<&str>,
+    last: Option<&str>,
+) -> Option<&'a T> {
+    let find = |wanted: Option<&str>| real.iter().find(|device| Some(id(device)) == wanted);
+    find(chosen).or_else(|| find(last)).or(real.first())
+}
+
+/// Le système quitte un instant le périphérique d'un canal quand Memento démarre ou le recrée.
+const FOR_GOOD: Duration = Duration::from_secs(3);
+
+/// Oublie le choix fait dans Memento une fois que le système a repris un vrai périphérique :
+/// c'est de nouveau lui qui décide.
+#[derive(Default)]
+pub(super) struct Forgetting(Option<Instant>);
+
+impl Forgetting {
+    /// `is_back` : le périphérique par défaut est un vrai, alors que ceux des canaux existent.
+    pub fn tend(&mut self, choice: &mut Option<String>, is_back: bool, now: Instant) {
+        if !is_back || choice.is_none() {
+            self.0 = None;
+        } else if now - *self.0.get_or_insert(now) >= FOR_GOOD {
+            *choice = None;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -64,6 +96,32 @@ mod tests {
         assert_eq!(next(Some("ecran"), hidden).as_deref(), Some("enceintes"));
         assert_eq!(next(Some("débranchée"), hidden).as_deref(), Some("casque"));
         assert_eq!(next(None, &["casque"]).as_deref(), Some("ecran"));
+    }
+
+    #[test]
+    fn a_channel_by_default_plays_where_memento_was_told() {
+        let real = ["casque", "ecran", "enceintes"];
+        let output = |chosen, last| behind(&real, |id| id, chosen, last).copied();
+        assert_eq!(output(Some("ecran"), Some("enceintes")), Some("ecran"));
+        assert_eq!(output(Some("débranché"), Some("ecran")), Some("ecran"));
+        assert_eq!(output(None, Some("débranché")), Some("casque"));
+        assert_eq!(behind(&[], |id: &&str| id, Some("casque"), None), None);
+    }
+
+    #[test]
+    fn a_choice_lasts_until_the_system_takes_over() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut forgetting = Forgetting::default();
+        let mut choice = Some("ecran".to_owned());
+        forgetting.tend(&mut choice, true, at(0));
+        forgetting.tend(&mut choice, true, at(2));
+        forgetting.tend(&mut choice, false, at(3));
+        forgetting.tend(&mut choice, true, at(4));
+        forgetting.tend(&mut choice, true, at(6));
+        assert!(choice.is_some(), "les canaux étaient seulement recréés");
+        forgetting.tend(&mut choice, true, at(7));
+        assert_eq!(choice, None);
     }
 
     #[test]

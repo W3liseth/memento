@@ -448,23 +448,47 @@ mod tests {
         (level - expected).abs() < 0.02
     }
 
+    fn set_default(id: &str) {
+        for role in [eConsole, eMultimedia, eCommunications] {
+            set_default_role(id, role).expect("sortie par défaut");
+        }
+    }
+
+    fn defaults(all: &IMMDeviceEnumerator) -> [String; 3] {
+        [eConsole, eMultimedia, eCommunications].map(|role| {
+            // SAFETY: appels COM standard.
+            unsafe {
+                let device = all.GetDefaultAudioEndpoint(eRender, role).expect("défaut");
+                take_com_string(device.GetId().expect("identifiant"))
+            }
+        })
+    }
+
     #[test]
     #[ignore = "demande le pilote audio, ajoute des périphériques et change la sortie par défaut"]
     fn applications_choose_a_channel_from_the_system() {
         let _com = ComGuard::new(COINIT_MULTITHREADED).expect("COM");
-        // Un casque que ce test peut réécouter, étranger à Memento.
-        let headset = Cable::named("essai-casque".to_owned()).expect("câble");
-        let wanted = Wanted {
-            channel: ChannelId::AUX,
-            name: "Essai Casque".to_owned(),
+        // Un casque et des enceintes que ce test peut réécouter, étrangers à Memento.
+        let real = Cable::named("essai-casque".to_owned()).expect("câble");
+        let wanted = |channel, name: &str| Wanted {
+            channel,
+            name: name.to_owned(),
         };
-        headset.arrange(&[wanted]).expect("casque");
+        real.arrange(&[
+            wanted(ChannelId::AUX, "Essai Casque"),
+            wanted(ChannelId::MEDIA, "Essai Enceintes"),
+        ])
+        .expect("sorties");
         let all = enumerator();
-        let device = find(&all, eRender, "Essai Casque");
-        // SAFETY: appel COM standard.
-        let id = take_com_string(unsafe { device.GetId() }.expect("identifiant"));
-        crate::audio::policy::set_default_endpoint(&id).expect("sortie par défaut");
-        let plug = Plug::new(headset.pipe(ChannelId::AUX).expect("casque"));
+        let id_of = |name: &str| {
+            let device = find(&all, eRender, name);
+            // SAFETY: appel COM standard.
+            take_com_string(unsafe { device.GetId() }.expect("identifiant"))
+        };
+        let (id, speakers) = (id_of("Essai Casque"), id_of("Essai Enceintes"));
+        set_default(&id);
+        let plug = Plug::new(real.pipe(ChannelId::AUX).expect("casque"));
+        let other = Plug::new(real.pipe(ChannelId::MEDIA).expect("enceintes"));
 
         let mut config = Config::default();
         let mixer = Mixer::spawn(MixPlan::from_config(&config)).expect("mixeur");
@@ -537,10 +561,8 @@ mod tests {
         assert!(near(renamed.1, 0.5), "le son continue");
 
         // Le canal devient la sortie de Windows : le son garde sa vraie sortie.
-        let chat = find(&all, eRender, "Memento Voix");
-        // SAFETY: appel COM standard.
-        let chat = take_com_string(unsafe { chat.GetId() }.expect("identifiant"));
-        mixer.set_default_output(chat);
+        let chat = id_of("Memento Voix");
+        set_default(&chat);
         wait(2.0);
         let snapshot = mixer.snapshot();
         println!(
@@ -548,8 +570,39 @@ mod tests {
             hear(&plug),
             snapshot.master
         );
-        assert_eq!(snapshot.master.device.map(|d| d.id), Some(id));
+        assert_eq!(snapshot.master.device.map(|d| d.id), Some(id.clone()));
         assert!(near(hear(&plug).1, 0.5), "canal par défaut");
+
+        // Changer de sortie dans Memento déplace le son, sans rien changer dans Windows.
+        mixer.set_default_output(speakers.clone());
+        wait(2.0);
+        let (left, joined) = (hear(&plug), hear(&other));
+        let snapshot = mixer.snapshot();
+        println!("casque : {left:?}, enceintes : {joined:?}, {snapshot:?}");
+        assert_eq!(defaults(&all), [&chat; 3].map(String::clone));
+        assert_eq!(snapshot.master.device.map(|d| d.id), Some(speakers.clone()));
+        assert_eq!(snapshot.real.output, Some(speakers.clone()));
+        assert!(left.1 < 0.001 && near(joined.1, 0.5), "son déplacé");
+
+        // Memento rouvert reprend cette sortie, quelle que soit celle que Windows a mise entre-temps.
+        drop(player);
+        drop(mixer);
+        set_default(&id);
+        config.real_devices = snapshot.real;
+        let mixer = Mixer::spawn(MixPlan::from_config(&config)).expect("mixeur");
+        find(&all, eRender, "Memento Voix");
+        set_default(&id_of("Memento Voix"));
+        wait(6.0);
+        let master = mixer.snapshot().master;
+        println!("rouvert : {master:?}");
+        assert_eq!(master.device.map(|d| d.id), Some(speakers));
+
+        // Une vraie sortie reprise dans les réglages de Windows décide de nouveau.
+        set_default(&id);
+        wait(5.0);
+        let snapshot = mixer.snapshot();
+        assert_eq!(snapshot.master.device.map(|d| d.id), Some(id));
+        assert_eq!(snapshot.real.output, None);
         drop(mixer);
         wait(1.0);
         let left = list(&all, eRender, DEVICE_STATE_ACTIVE);

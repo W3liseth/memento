@@ -72,7 +72,7 @@ Six canaux de base : Master, Game, Chat, Media, Aux et Micro. Le bouton `+` à d
 - « Raccourci de sortie » définit les touches qui passent Master à la sortie suivante, même en jeu. Aucun raccourci n'est défini au départ. Les canaux liés suivent, les autres gardent leur sortie. Une annonce par-dessus le jeu donne la nouvelle sortie et les canaux qui passent dessus ; elle se coupe avec celle des clips.
 - « Périphériques » masque ceux dont on ne se sert pas : ils disparaissent des listes et le raccourci les saute. Un périphérique en service ne peut pas être masqué. Windows continue de les voir, et peut toujours en choisir un lui-même.
 - Le curseur sous Game et Chat baisse l'un au profit de l'autre.
-- Master et Micro règlent les périphériques par défaut de Windows.
+- Master et Micro règlent les périphériques par défaut du système, sauf quand ce sont ceux de Memento : voir ci-dessous.
 - La barre d'un canal se remplit jusqu'au niveau qui en sort réellement, volume compris : elle ne dépasse jamais la poignée.
 - Double-clic sur un fader : retour à 100 %. La molette et les flèches fonctionnent aussi.
 
@@ -84,7 +84,7 @@ Chaque canal, sauf Master, est aussi une sortie de l'ordinateur : « Memento Gam
 - Rien n'oblige à s'en servir : une application restée sur la sortie habituelle se range et se règle dans Memento comme avant, sans aucun retard.
 - **Une application qui joue dans l'une de ces sorties s'entend avec un léger retard sous Windows et Linux**, environ 50 ms, même sans effet : Memento reçoit le son puis le rejoue. Pour un jeu où le temps de réaction compte, laisser la sortie habituelle. Sous macOS, elle joue directement.
 - Une application qui a choisi elle-même « Memento Chat » dans ses réglages y joue tant qu'elle n'en change pas : la déplacer depuis Memento ne suffit pas toujours.
-- Prendre un canal comme sortie par défaut de l'ordinateur est possible : ce qui n'a pas encore de canal va dans celui-là, et Memento garde la vraie sortie d'avant.
+- Prendre un canal comme sortie par défaut de l'ordinateur est possible : ce qui n'a pas encore de canal va dans celui-là. Changer de sortie dans Memento, dans Master ou avec le raccourci, laisse alors ce réglage tel quel : Memento envoie le son vers la sortie choisie, et s'en souvient à l'ouverture suivante. De même pour le micro avec « Memento Micro ».
 - Le réglage est dans Réglages > Canaux dans Windows (macOS, Linux).
 
 Windows demande pour cela un pilote. Memento contient celui de [Synchronous Audio Router](https://github.com/eiz/SynchronousAudioRouter) (licence MIT), signé par Microsoft, sans le modifier. L'installeur le propose, ainsi que la première mise à jour vers une version qui le contient.

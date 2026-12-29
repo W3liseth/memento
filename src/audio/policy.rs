@@ -11,8 +11,7 @@ use anyhow::{Context, Result, anyhow, ensure};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_DeviceDesc;
 use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::Media::Audio::{
-    EDataFlow, ERole, WAVEFORMATEX, WAVEFORMATEXTENSIBLE, eCommunications, eConsole, eMultimedia,
-    eRender,
+    EDataFlow, ERole, WAVEFORMATEX, WAVEFORMATEXTENSIBLE, eConsole, eMultimedia, eRender,
 };
 use windows::Win32::Media::KernelStreaming::{SPEAKER_FRONT_LEFT, SPEAKER_FRONT_RIGHT};
 use windows::Win32::Media::Multimedia::KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
@@ -217,13 +216,7 @@ pub fn set_name(id: &str, name: &str) -> Result<()> {
     }
 }
 
-/// Change le périphérique par défaut de Windows, pour tous les rôles.
-pub fn set_default_endpoint(id: &str) -> Result<()> {
-    [eConsole, eMultimedia, eCommunications]
-        .into_iter()
-        .try_for_each(|role| set_default_role(id, role))
-}
-
+/// Change le périphérique par défaut de Windows pour un usage.
 pub fn set_default_role(id: &str, role: ERole) -> Result<()> {
     /// 3 méthodes d'IUnknown, puis 10 sans rapport.
     const SLOT_SET_DEFAULT: usize = 13;

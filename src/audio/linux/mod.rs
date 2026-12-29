@@ -38,7 +38,7 @@ use lane::{Lane, Route, Settings};
 pub(crate) use loudspeaker::Loudspeaker;
 use pulse::{Connection, Event, moved, position, property, tolerate};
 
-use super::outputs::next_output;
+use super::outputs::{Forgetting, behind, next_output};
 use super::{
     AudioApp, Command, Device, Endpoint, MixPlan, Moves, OWN_MICROPHONE, Roster, RosterState,
     Shared, Snapshot, Voice, is_virtual,
@@ -78,6 +78,7 @@ pub(super) fn run(mut plan: MixPlan, commands: &Receiver<Command>, shared: &Shar
             Err(e) => e,
         };
         *shared.snapshot.lock() = Snapshot {
+            real: plan.real.clone(),
             error: Some(format!("{failure:#}")),
             ..Snapshot::default()
         };
@@ -85,7 +86,7 @@ pub(super) fn run(mut plan: MixPlan, commands: &Receiver<Command>, shared: &Shar
         while let Some(left) = until.checked_duration_since(Instant::now()) {
             match commands.recv_timeout(left) {
                 Ok(Command::Quit) | Err(RecvTimeoutError::Disconnected) => return,
-                Ok(Command::Plan(newer)) => plan = newer,
+                Ok(Command::Plan(newer)) => plan.renew(newer),
                 Ok(_) | Err(RecvTimeoutError::Timeout) => {}
             }
         }
@@ -153,6 +154,10 @@ struct Worker {
     /// Dernier changement de la sortie par défaut.
     switched: Option<Instant>,
     input: Option<String>,
+    /// Le micro par défaut du serveur est celui de Memento.
+    speaks_through_memento: bool,
+    forgetting_output: Forgetting,
+    forgetting_input: Forgetting,
     mic_in_use: bool,
     /// Une application écoute le micro que Memento a créé.
     mic_wanted: bool,
@@ -220,6 +225,9 @@ impl Worker {
             usual: None,
             switched: None,
             input: None,
+            speaks_through_memento: false,
+            forgetting_output: Forgetting::default(),
+            forgetting_input: Forgetting::default(),
             mic_in_use: false,
             mic_wanted: false,
             mic_meter: None,
@@ -356,7 +364,9 @@ impl Worker {
     fn handle(&mut self, command: Command) -> Result<()> {
         let result = match command {
             Command::Plan(plan) => {
-                self.plan = plan;
+                // Les applications des sorties retirées sont à reprendre sans attendre.
+                self.changed |= plan.system_channels != self.plan.system_channels;
+                self.plan.renew(plan);
                 self.moves.replay(&mut self.plan);
                 Ok(())
             }
@@ -397,11 +407,7 @@ impl Worker {
                 None => Ok(()),
             },
             Command::DefaultOutput(id) => self.set_default_output(&id),
-            Command::DefaultInput(id) => {
-                let order = protocol::Command::SetDefaultSource(CString::new(id)?);
-                self.changed = true;
-                self.server.tell(order)
-            }
+            Command::DefaultInput(id) => self.set_default_input(&id),
             Command::NextOutput => match self.following_output()? {
                 Some(next) => self.set_default_output(&next),
                 None => {
@@ -430,11 +436,18 @@ impl Worker {
         Ok(next.map(|device| device.id.clone()))
     }
 
+    /// Un canal que l'utilisateur a pris comme sortie par défaut le reste : seule change la vraie
+    /// sortie derrière lui, où `apply_plan` emmène ce qui n'y passe pas.
     fn set_default_output(&mut self, name: &str) -> Result<()> {
+        if self.usual_channel().is_some() {
+            self.plan.real.output = Some(name.to_owned());
+            return self.rescan();
+        }
         let left = self.output.as_deref().and_then(|name| self.sink(name));
         let left = left.map(|sink| sink.index);
         let order = protocol::Command::SetDefaultSink(CString::new(name)?);
         self.server.tell(order)?;
+        self.plan.real.output = Some(name.to_owned());
         self.rescan()?;
         // Les serveurs anciens laissent les applications sur la sortie précédente.
         let Some(sink) = self.sink(name).map(|sink| sink.index) else {
@@ -446,6 +459,21 @@ impl Worker {
             stream.info.sink_index = sink;
         }
         Ok(())
+    }
+
+    fn set_default_input(&mut self, name: &str) -> Result<()> {
+        if !self.speaks_through_memento {
+            let order = protocol::Command::SetDefaultSource(CString::new(name)?);
+            self.server.tell(order)?;
+        }
+        self.plan.real.input = Some(name.to_owned());
+        self.changed = true;
+        Ok(())
+    }
+
+    /// Canal dont la sortie est celle par défaut du serveur.
+    fn usual_channel(&self) -> Option<ChannelId> {
+        self.usual.as_deref().and_then(channel_of)
     }
 
     /// Master agit sur la sortie par défaut et sur celles que des canaux utilisent.
@@ -513,19 +541,27 @@ impl Worker {
         let outputs = self.outputs();
         let usual = info.default_sink_name.as_ref().map(lossy);
         let real = |name: &String| outputs.iter().any(|d| d.id == *name);
-        // Quand la sortie par défaut est celle d'un canal, le son va où il allait avant.
-        let output = usual
-            .clone()
-            .filter(real)
-            .or_else(|| self.output.clone().filter(real))
-            .or_else(|| outputs.first().map(|d| d.id.clone()));
+        let output = usual.clone().filter(real).or_else(|| {
+            let (chosen, last) = (self.plan.real.output.as_deref(), self.output.as_deref());
+            behind(&outputs, |d| &d.id, chosen, last).map(|d| d.id.clone())
+        });
         if self.output != output || self.usual != usual {
             self.switched = Some(Instant::now());
             self.output = output;
             self.usual = usual;
         }
         let named = info.default_source_name.as_ref().map(lossy);
-        self.input = named.filter(|name| self.inputs().iter().any(|d| d.id == *name));
+        let microphones = self.inputs();
+        self.speaks_through_memento = named
+            .as_ref()
+            .is_some_and(|name| name.starts_with(OWN_MICROPHONE));
+        self.input = if self.speaks_through_memento {
+            let (chosen, last) = (self.plan.real.input.as_deref(), self.input.as_deref());
+            behind(&microphones, |d| &d.id, chosen, last).map(|d| d.id.clone())
+        } else {
+            named.filter(|name| microphones.iter().any(|d| d.id == *name))
+        };
+        self.forget_choices();
 
         let own = format!("{OWN_MICROPHONE}.source");
         let index = |name: &str| {
@@ -587,10 +623,23 @@ impl Worker {
         Ok(())
     }
 
+    fn forget_choices(&mut self) {
+        let is_settled = self
+            .plan
+            .devices()
+            .all(|(id, _)| !id.holds_apps() || self.channels.contains_key(&id));
+        let is_back = is_settled && self.output.is_some() && self.usual_channel().is_none();
+        let (now, real) = (Instant::now(), &mut self.plan.real);
+        self.forgetting_output.tend(&mut real.output, is_back, now);
+        let is_settled = !self.microphone.is_empty();
+        let is_back = is_settled && self.input.is_some() && !self.speaks_through_memento;
+        self.forgetting_input.tend(&mut real.input, is_back, now);
+    }
+
     /// Une application envoyée sur la sortie d'un canal, depuis les réglages du bureau ou les
     /// siens, est rangée dans ce canal.
     fn find_placed(&mut self, arrived: &BTreeSet<u32>) {
-        let usual = self.usual.as_deref().and_then(channel_of);
+        let usual = self.usual_channel();
         for index in self.streams.keys().copied().collect::<Vec<_>>() {
             let stream = &self.streams[&index];
             let key = stream.identity.key.clone();
@@ -600,7 +649,9 @@ impl Worker {
             let sink = sink
                 .map(|s| lossy(&s.name))
                 .filter(|s| channel_of(s).is_some());
-            let mut placed = stream.placed.filter(|id| rule.channel == Some(*id));
+            // Une sortie que l'utilisateur ne veut plus voir se vide, pour pouvoir être retirée.
+            let stays = |id: &ChannelId| rule.channel == Some(*id) && self.plan.system_channels;
+            let mut placed = stream.placed.filter(stays);
             if let Some(name) = sink.filter(|name| stream.asked.as_ref() != Some(name))
                 && !stream.identity.is_system()
             {
@@ -983,6 +1034,9 @@ impl Worker {
             let muted = self.plan.is_muted(rule.channel);
             let is_treated = treated.is_some();
             let target = treated.or_else(|| self.chosen_output(rule.channel));
+            // La sortie par défaut est celle d'un canal : elle n'a pas à la suivre.
+            let is_astray = target.is_none() && self.usual_channel().is_some();
+            let target = target.or_else(|| self.output.clone().filter(|_| is_astray));
             // Le son ne doit pas s'entendre trop fort, même un instant : le volume monte après
             // l'entrée dans un canal à effets, et baisse avant d'en sortir.
             if is_treated {
@@ -1290,6 +1344,7 @@ impl Worker {
             inputs: self.inputs(),
             apps,
             levels,
+            real: self.plan.real.clone(),
             error: error.map(|(_, message)| message.clone()),
         };
     }
@@ -1734,7 +1789,11 @@ pub(crate) mod tests {
         assert!(mixer.take_moves().is_empty(), "rien ne la ramène");
 
         // La sortie d'un canal devient celle du système : le son garde sa vraie sortie.
-        mixer.set_default_output("memento.4".to_owned());
+        let own = CString::new("memento.4").expect("nom");
+        let mut server = Connection::open().expect("serveur");
+        server
+            .tell(protocol::Command::SetDefaultSink(own.clone()))
+            .expect("sortie par défaut");
         wait(2.0);
         let snapshot = mixer.snapshot();
         println!("{} {:?}", headset.level(), snapshot.master);
@@ -1742,6 +1801,33 @@ pub(crate) mod tests {
         assert!(mixer.take_moves().is_empty(), "un canal déjà choisi reste");
         let device = snapshot.master.device.map(|d| d.id);
         assert_eq!(device.as_deref(), Some("casque"));
+
+        // Changer de sortie dans Memento déplace le son, sans toucher à celle du système.
+        let screen = Listener::on("ecran.monitor");
+        let mut switch = |output: &str| {
+            mixer.set_default_output(output.to_owned());
+            wait(2.0);
+            let info: ServerInfo = server
+                .ask(protocol::Command::GetServerInfo)
+                .expect("serveur");
+            assert_eq!(info.default_sink_name.as_ref(), Some(&own));
+            let snapshot = mixer.snapshot();
+            assert_eq!(snapshot.error, None);
+            assert_eq!(snapshot.real.output.as_deref(), Some(output));
+            let device = snapshot.master.device.map(|d| d.id);
+            assert_eq!(device.as_deref(), Some(output));
+            println!("{output} : {} {}", headset.level(), screen.level());
+            (headset.level(), screen.level())
+        };
+        let (left, joined) = switch("ecran");
+        assert!(left < 0.001 && near(joined, 0.2), "son déplacé");
+        config.apps.get_mut("memento-essai").expect("règle").channel = Some(ChannelId::AUX);
+        mixer.apply(MixPlan::from_config(&config));
+        send_to("memento-essai", "memento.4");
+        wait(2.0);
+        assert!(near(screen.level(), 0.2), "dans le canal par défaut");
+        let (joined, left) = switch("casque");
+        assert!(left < 0.001 && near(joined, 0.2), "son du canal déplacé");
 
         config.system_channels = false;
         mixer.apply(MixPlan::from_config(&config));
@@ -1754,7 +1840,7 @@ pub(crate) mod tests {
             .expect("sorties");
         if sinks.iter().any(guard::is_flat) {
             // Avec des volumes liés, les canaux qui viennent de servir gardent la leur.
-            left.retain(|name, _| name == "memento.4" || name == OWN_MICROPHONE);
+            left.retain(|name, _| name == OWN_MICROPHONE);
         }
         assert!(left.is_empty(), "réglage éteint");
         assert!(near(headset.level(), 0.2), "réglage éteint, le son reste");

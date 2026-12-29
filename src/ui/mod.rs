@@ -477,6 +477,7 @@ impl App {
     fn receive(&mut self, ctx: &egui::Context) {
         self.audio = self.mixer.snapshot();
         self.remember_apps();
+        self.config.real_devices.clone_from(&self.audio.real);
         self.follow_driver();
         self.smooth_meters(ctx.input(|i| i.stable_dt).min(0.1));
 

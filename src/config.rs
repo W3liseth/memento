@@ -86,6 +86,15 @@ pub struct MicrophoneRoute {
     pub cable: Option<String>,
 }
 
+/// Vrais périphériques choisis dans Memento pendant que celui par défaut du système est celui
+/// d'un canal : le système ne les connaît pas, c'est à Memento de les retenir.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RealDevices {
+    pub output: Option<String>,
+    pub input: Option<String>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Quality {
@@ -299,6 +308,7 @@ pub struct Config {
     /// Passe à la sortie audio suivante.
     pub output_hotkey: Option<Hotkey>,
     pub microphone: MicrophoneRoute,
+    pub real_devices: RealDevices,
     /// Ajoute les canaux aux périphériques de son du système.
     pub system_channels: bool,
     pub capture: CaptureConfig,
@@ -334,6 +344,7 @@ impl Default for Config {
             hidden_devices: BTreeMap::new(),
             output_hotkey: None,
             microphone: MicrophoneRoute::default(),
+            real_devices: RealDevices::default(),
             system_channels: true,
             capture: CaptureConfig::default(),
             favorites: BTreeSet::new(),

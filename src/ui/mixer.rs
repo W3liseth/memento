@@ -14,7 +14,6 @@ use super::theme::{self, icons, *};
 use super::widgets;
 use crate::audio::{AudioApp, Device};
 use crate::config::{AppRule, ChannelId};
-use crate::system;
 
 const GAP: f32 = 10.0;
 const MIN_WIDTH: f32 = 125.0;
@@ -510,9 +509,9 @@ impl App {
             theme::menu(ui);
             ui.set_min_width(300.0);
             let title = match strip.id {
-                ChannelId::MASTER => format!("Sortie par défaut de {}", system::NAME),
-                ChannelId::MIC => format!("Micro par défaut de {}", system::NAME),
-                _ => "Sortie des applications du canal".to_owned(),
+                ChannelId::MASTER => "Sortie de Master et des canaux liés",
+                ChannelId::MIC => "Micro utilisé",
+                _ => "Sortie des applications du canal",
             };
             ui.label(RichText::new(title).color(muted()).font(theme::text(12.5)));
             for device in devices {

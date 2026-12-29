@@ -2,6 +2,10 @@
 
 Une section par version, la plus récente en premier. La CI publie la section qui porte le numéro de `Cargo.toml`, et l'application l'affiche.
 
+## 0.3.1
+
+- **Changer de sortie quand un canal est la sortie par défaut** : si « Memento Game », par exemple, est choisi dans les réglages de son de l'ordinateur, il le reste. Le raccourci et le menu de Master envoient le son vers l'appareil choisi depuis Memento, qui s'en souvient à l'ouverture suivante. De même pour le micro avec « Memento Micro ».
+
 ## 0.3.0
 
 **Vos canaux apparaissent dans les réglages de son de l'ordinateur.** Sous Windows, un pilote audio est nécessaire : Windows demande l'accord d'un administrateur, une seule fois. Refuser n'enlève rien à ce qui marchait déjà.

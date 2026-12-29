@@ -13,7 +13,8 @@ use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioMeterI
 use windows::Win32::Media::Audio::{
     AudioSessionStateActive, AudioSessionStateExpired, DEVICE_STATE_ACTIVE, EDataFlow,
     IAudioSessionControl2, IAudioSessionManager2, IChannelAudioVolume, IMMDevice,
-    IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, eCapture, eConsole, eRender,
+    IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, eCapture, eCommunications,
+    eConsole, eMultimedia, eRender,
 };
 use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, STGM_READ};
 use windows::core::{HSTRING, Interface};
@@ -21,9 +22,9 @@ use windows::core::{HSTRING, Interface};
 use super::cable::{channel_of, identifier};
 use super::guard::{self, Guard};
 use super::lane::{Lane, Route, Settings, Source, Target};
-use super::outputs::{followers, next_output};
+use super::outputs::{Forgetting, behind, followers, next_output};
 use super::own::OwnDevices;
-use super::policy::{AppRouter, set_default_endpoint};
+use super::policy::{AppRouter, set_default_role};
 use super::processes::Family;
 use super::{
     AudioApp, Command, Device, Endpoint, MixPlan, Moves, Roster, RosterState, Shared, Snapshot,
@@ -160,6 +161,8 @@ struct Worker {
     usual: Option<ChannelId>,
     /// Le micro par défaut de Windows est celui de Memento.
     speaks_through_memento: bool,
+    forgetting_output: Forgetting,
+    forgetting_input: Forgetting,
     lanes: Lanes,
     enumerator: IMMDeviceEnumerator,
     router: Option<AppRouter>,
@@ -193,6 +196,8 @@ impl Worker {
             own: OwnDevices::default(),
             usual: None,
             speaks_through_memento: false,
+            forgetting_output: Forgetting::default(),
+            forgetting_input: Forgetting::default(),
             lanes: Lanes::default(),
             enumerator,
             router: AppRouter::new().ok(),
@@ -215,7 +220,7 @@ impl Worker {
     fn handle(&mut self, command: Command) {
         let result = match command {
             Command::Plan(plan) => {
-                self.plan = plan;
+                self.plan.renew(plan);
                 self.moves.replay(&mut self.plan);
                 Ok(())
             }
@@ -240,10 +245,8 @@ impl Worker {
                 // SAFETY: idem.
                 unsafe { input.volume.SetMute(muted, std::ptr::null()) }.context("coupure du micro")
             }),
-            Command::DefaultOutput(id) | Command::DefaultInput(id) => {
-                let result = set_default_endpoint(&id);
-                result.and_then(|()| self.rescan())
-            }
+            Command::DefaultOutput(id) => self.choose(eRender, &id).and_then(|()| self.rescan()),
+            Command::DefaultInput(id) => self.choose(eCapture, &id).and_then(|()| self.rescan()),
             Command::NextOutput => self.next_output(),
             Command::Quit => Ok(()),
         };
@@ -252,7 +255,31 @@ impl Worker {
         }
     }
 
-    /// Passe la sortie par défaut de Windows à la suivante, et le dit par-dessus le jeu.
+    /// Change de sortie ou de micro. Un canal que l'utilisateur a pris comme périphérique par
+    /// défaut de Windows le reste : seul change le vrai périphérique derrière lui.
+    fn choose(&mut self, flow: EDataFlow, id: &str) -> Result<()> {
+        let is_channel = |role| {
+            // SAFETY: appel COM standard ; l'absence de périphérique est une erreur ordinaire.
+            let device = unsafe { self.enumerator.GetDefaultAudioEndpoint(flow, role) };
+            device.is_ok_and(|device| channel_of(&device).is_some())
+        };
+        if !is_channel(eConsole) {
+            for role in [eConsole, eMultimedia, eCommunications] {
+                if !is_channel(role) {
+                    set_default_role(id, role)?;
+                }
+            }
+        }
+        let real = &mut self.plan.real;
+        let choice = match flow == eRender {
+            true => &mut real.output,
+            false => &mut real.input,
+        };
+        *choice = Some(id.to_owned());
+        Ok(())
+    }
+
+    /// Passe Master à la sortie suivante, et le dit par-dessus le jeu.
     fn next_output(&mut self) -> Result<()> {
         // Un casque branché à l'instant doit déjà compter.
         self.rescan()?;
@@ -264,7 +291,7 @@ impl Worker {
                 "Aucune autre sortie".to_owned(),
                 "Brancher ou réafficher un périphérique".to_owned(),
             ),
-            Some(device) => match set_default_endpoint(&device.id) {
+            Some(device) => match self.choose(eRender, &device.id) {
                 Ok(()) => {
                     let channels = followers(&self.plan.channels, &self.outputs);
                     (Kind::Done, device.name, format!("Sortie de {channels}"))
@@ -349,11 +376,19 @@ impl Worker {
         self.routed.retain(|pid, _| live.contains(pid));
 
         let previous = self.output.take();
-        (self.output, self.usual) = self.default_device(eRender, previous, &outputs);
+        let chosen = self.plan.real.output.as_deref();
+        (self.output, self.usual) = self.default_device(eRender, previous, &outputs, chosen);
         self.outputs = outputs.into_iter().map(|(d, _)| d).collect();
         let previous = self.input.take();
-        let (input, own) = self.default_device(eCapture, previous, &inputs);
+        let chosen = self.plan.real.input.as_deref();
+        let (input, own) = self.default_device(eCapture, previous, &inputs, chosen);
         (self.input, self.speaks_through_memento) = (input, own.is_some());
+        let (now, real) = (Instant::now(), &mut self.plan.real);
+        let is_settled = self.own.is_present() && !self.own.is_arranging();
+        let is_back = is_settled && self.output.is_some() && self.usual.is_none();
+        self.forgetting_output.tend(&mut real.output, is_back, now);
+        let is_back = is_settled && self.input.is_some() && !self.speaks_through_memento;
+        self.forgetting_input.tend(&mut real.input, is_back, now);
         self.find_placed();
         let default_input = self.input.as_ref().map(|i| i.device.id.clone());
         self.mic_in_use = inputs
@@ -438,12 +473,13 @@ impl Worker {
     }
 
     /// Réutilise les interfaces ouvertes tant que le périphérique par défaut ne change pas.
-    /// Quand c'est un de ceux de Memento, rend aussi son canal : le vrai reste celui d'avant.
+    /// Quand c'est un de ceux de Memento, rend aussi son canal, et le vrai à utiliser derrière.
     fn default_device(
         &self,
         flow: EDataFlow,
         previous: Option<DefaultDevice>,
         real: &[(Device, IMMDevice)],
+        chosen: Option<&str>,
     ) -> (Option<DefaultDevice>, Option<ChannelId>) {
         // SAFETY: appel COM standard ; l'absence de périphérique est une erreur ordinaire.
         let item = unsafe { self.enumerator.GetDefaultAudioEndpoint(flow, eConsole) };
@@ -453,13 +489,10 @@ impl Worker {
         let Some(channel) = channel_of(&item) else {
             return (Self::open_default(&item, previous), None);
         };
-        let last = previous
-            .as_ref()
-            .and_then(|p| real.iter().find(|(device, _)| *device == p.device));
-        let output = last
-            .or_else(|| real.first())
-            .and_then(|(_, item)| Self::open_default(item, previous));
-        (output, Some(channel))
+        let last = previous.as_ref().map(|p| p.device.id.as_str());
+        let device = behind(real, |(device, _)| &device.id, chosen, last);
+        let device = device.and_then(|(_, item)| Self::open_default(item, previous));
+        (device, Some(channel))
     }
 
     fn open_default(item: &IMMDevice, previous: Option<DefaultDevice>) -> Option<DefaultDevice> {
@@ -833,6 +866,7 @@ impl Worker {
             inputs: self.inputs.clone(),
             apps,
             levels,
+            real: self.plan.real.clone(),
             error: self
                 .action_error
                 .as_ref()

@@ -28,7 +28,7 @@ use hal::{INPUT, OUTPUT, Object};
 use lane::{Lane, Route, Settings, Source};
 use outlets::Outlet;
 
-use super::outputs::next_output;
+use super::outputs::{Forgetting, behind, next_output};
 use super::{
     AudioApp, Command, Device, Endpoint, MixPlan, Moves, Roster, RosterState, Shared, Snapshot,
     Voice, is_virtual,
@@ -128,6 +128,7 @@ struct Worker {
     outlets: BTreeMap<ChannelId, Outlet>,
     /// Sortie que macOS a refusée à un canal, et quand.
     refused: HashMap<ChannelId, (String, Instant)>,
+    forgetting: Forgetting,
     /// Règles des applications vues mais absentes du plan : classement automatique.
     discovered: BTreeMap<String, AppRule>,
     players: BTreeMap<Object, Player>,
@@ -159,6 +160,7 @@ impl Worker {
             moves: shared.moves.clone(),
             outlets: BTreeMap::new(),
             refused: HashMap::new(),
+            forgetting: Forgetting::default(),
             discovered: BTreeMap::new(),
             players: BTreeMap::new(),
             ignored: Vec::new(),
@@ -180,7 +182,7 @@ impl Worker {
         let microphone = self.input.as_ref().map(|(_, object)| *object);
         let result = match command {
             Command::Plan(plan) => {
-                self.plan = plan;
+                self.plan.renew(plan);
                 self.moves.replay(&mut self.plan);
                 Ok(())
             }
@@ -206,6 +208,8 @@ impl Worker {
         }
     }
 
+    /// Un canal que l'utilisateur a pris comme sortie par défaut le reste : seule change la vraie
+    /// sortie derrière lui.
     fn set_default(&mut self, scope: u32, id: &str) -> Result<()> {
         let devices = if scope == INPUT {
             &self.inputs
@@ -214,7 +218,12 @@ impl Worker {
         };
         let found = devices.iter().find(|(device, _)| device.id == id);
         let (_, object) = found.context("périphérique débranché")?;
-        hal::default_device(scope).set(*object)?;
+        if scope == INPUT || self.usual_channel().is_none() {
+            hal::default_device(scope).set(*object)?;
+        }
+        if scope == OUTPUT {
+            self.plan.real.output = Some(id.to_owned());
+        }
         self.rescan()
     }
 
@@ -251,13 +260,17 @@ impl Worker {
             devices.iter().find(|(_, o)| *o == object).cloned()
         };
         let usual = self.usual_channel();
-        // Quand la sortie par défaut est celle d'un canal, le son va où il allait avant.
-        self.output = default(OUTPUT, &self.outputs).or_else(|| {
-            let last = self.output.take().filter(|_| usual.is_some());
-            let known = |(last, _)| self.outputs.iter().find(|(d, _)| *d == last);
-            let first = || self.outputs.first().filter(|_| usual.is_some());
-            last.and_then(known).or_else(first).cloned()
-        });
+        let last = self.output.take();
+        self.output = if usual.is_some() {
+            let last = last.as_ref().map(|(device, _)| device.id.as_str());
+            let chosen = self.plan.real.output.as_deref();
+            behind(&self.outputs, |(device, _)| &device.id, chosen, last).cloned()
+        } else {
+            default(OUTPUT, &self.outputs)
+        };
+        let is_back = !self.outlets.is_empty() && self.output.is_some() && usual.is_none();
+        let choice = &mut self.plan.real.output;
+        self.forgetting.tend(choice, is_back, Instant::now());
         self.input = default(INPUT, &self.inputs);
         if !lane::is_supported() {
             anyhow::bail!(
@@ -713,6 +726,7 @@ impl Worker {
             inputs: names(&self.inputs),
             apps,
             levels,
+            real: self.plan.real.clone(),
             error,
         };
     }
@@ -916,6 +930,28 @@ pub(crate) mod tests {
             Some(true)
         );
         assert!((direct - 0.2).abs() < 0.01, "le canal s'entend");
+
+        // Changer de sortie dans Memento déplace le son, sans toucher à celle de macOS.
+        let outputs = hal::devices(OUTPUT).expect("sorties");
+        let real = |other: bool| {
+            let mut found = outputs.iter().filter(|(_, o)| (*o != blackhole) == other);
+            found.next().expect("une seconde sortie").0.id.clone()
+        };
+        let switch = |output: String| {
+            mixer.set_default_output(output.clone());
+            std::thread::sleep(Duration::from_secs(2));
+            let snapshot = mixer.snapshot();
+            assert_eq!(hal::default_device(OUTPUT).get().ok(), Some(chat));
+            assert_eq!(snapshot.master.device.map(|d| d.id), Some(output.clone()));
+            assert_eq!(snapshot.real.output, Some(output));
+            meter.level()
+        };
+        let left = switch(real(true));
+        let back = switch(real(false));
+        println!("ailleurs : {left}, de retour : {back}");
+        assert!(left < 0.001, "son déplacé");
+        assert!((back - 0.2).abs() < 0.01, "son revenu");
+        mixer.take_moves();
 
         let mut rule = AppRule {
             channel: Some(ChannelId::CHAT),

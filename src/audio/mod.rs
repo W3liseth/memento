@@ -63,7 +63,7 @@ pub(crate) use macos::tests as macos_tests;
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{Identity, Microphone, is_game, is_mixing_supported, run_guard};
 
-use crate::config::{AppRule, Channel, ChannelId, Config, MicrophoneRoute};
+use crate::config::{AppRule, Channel, ChannelId, Config, MicrophoneRoute, RealDevices};
 use crate::effects::Effects;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -104,6 +104,8 @@ pub struct Snapshot {
     pub apps: Vec<AudioApp>,
     /// Crête de chaque canal après son volume : 1 est le maximum possible.
     pub levels: BTreeMap<ChannelId, f32>,
+    /// À retenir dans les réglages.
+    pub real: RealDevices,
     pub error: Option<String>,
 }
 
@@ -191,6 +193,8 @@ pub struct MixPlan {
     pub monitor: bool,
     /// Ajoute les canaux aux périphériques de son du système.
     pub system_channels: bool,
+    /// Lus au démarrage, puis tenus par le mixeur : voir `renew`.
+    pub real: RealDevices,
 }
 
 impl MixPlan {
@@ -204,7 +208,15 @@ impl MixPlan {
             microphone: config.microphone.clone(),
             monitor: false,
             system_channels: config.system_channels,
+            real: config.real_devices.clone(),
         }
+    }
+
+    /// Prend de nouveaux réglages, sauf les vrais périphériques : le raccourci a pu en changer
+    /// sans que l'interface le sache encore.
+    fn renew(&mut self, plan: Self) {
+        let real = std::mem::take(&mut self.real);
+        *self = Self { real, ..plan };
     }
 
     /// Canaux à montrer dans le système, avec le nom de leur périphérique. Master n'en est pas :
@@ -314,6 +326,7 @@ impl Mixer {
     pub fn spawn(plan: MixPlan) -> Result<Self> {
         let (commands, receiver) = mpsc::channel();
         let shared = Arc::new(Shared::default());
+        shared.snapshot.lock().real = plan.real.clone();
         let thread_shared = Arc::clone(&shared);
         let thread = std::thread::Builder::new()
             .name("mixeur".into())
@@ -372,12 +385,13 @@ impl Mixer {
         self.send(Command::MicMute(muted));
     }
 
-    /// Change la sortie par défaut de Windows.
+    /// Change la sortie de Master : celle par défaut du système ou, si c'est celle d'un canal, la
+    /// vraie sortie derrière elle.
     pub fn set_default_output(&self, id: String) {
         self.send(Command::DefaultOutput(id));
     }
 
-    /// Change le micro par défaut de Windows.
+    /// Change le micro, de la même façon.
     pub fn set_default_input(&self, id: String) {
         self.send(Command::DefaultInput(id));
     }
@@ -470,6 +484,17 @@ mod tests {
         assert_eq!(plan.effects(ChannelId::CHAT), [boost(3.0)]);
         assert_eq!(plan.effects(ChannelId::MASTER), [boost(3.0)]);
         assert_eq!(plan.effects(ChannelId::MIC), []);
+    }
+
+    #[test]
+    fn new_settings_do_not_undo_a_switch() {
+        let mut current = plan(0.0);
+        current.real.output = Some("enceintes".to_owned());
+        let mut late = plan(1.0);
+        late.real.output = Some("casque".to_owned());
+        current.renew(late);
+        assert_eq!(current.chatmix, 1.0);
+        assert_eq!(current.real.output.as_deref(), Some("enceintes"));
     }
 
     #[test]
